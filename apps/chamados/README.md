@@ -111,6 +111,23 @@ além de links HTTP/HTTPS. Arquivos de execução ficam em
 `apps/chamados/uploads`, ignorados pelo Git. Eles devem entrar na rotina de
 backup de dados do servidor separadamente do código.
 
+## Relatório de serviços prestados
+
+Em **Relatórios > Chamados > Serviços prestados**, escolha todos os chamados
+ou selecione um protocolo e baixe o PDF ou o Excel (.xlsx). Todos inclui
+qualquer status e o histórico completo, independentemente dos filtros da fila.
+O Excel tem abas Chamados e Intervenções, ligadas pelo protocolo. As datas
+usam o horário de São Paulo.
+
+O recurso `chamados:servicos` aparece em **Config > Usuários e acessos**,
+inclusive no Rio Branco. O servidor verifica o contrato, a sessão e os
+bloqueios individuais também nos endereços diretos. O relatório é somente leitura.
+
+- `GET /apps/chamados/api/services-report/options` lista os protocolos.
+- `GET /apps/chamados/api/services-report/pdf` baixa o PDF.
+- `GET /apps/chamados/api/services-report/xlsx` baixa o Excel.
+- Nas exportações, informe `?ticketId=<id>` para selecionar um chamado.
+
 ## Rotas principais
 
 - `GET /apps/chamados/api/bootstrap`: usuários, equipamentos e indicadores.

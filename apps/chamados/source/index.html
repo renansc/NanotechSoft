@@ -84,6 +84,22 @@
         </div>
       </section>
 
+      <section class="ticketView" data-page="servicos" hidden>
+        <section class="panel">
+          <div class="panelHead"><h2>Serviços prestados</h2></div>
+          <form id="servicesReport" class="filters documentFilters">
+            <label>Chamado
+              <select id="reportTicket" disabled>
+                <option value="">Todos os chamados</option>
+              </select>
+            </label>
+            <button class="btn primary" type="submit" value="pdf" disabled>Baixar PDF</button>
+            <button class="btn" type="submit" value="xlsx" disabled>Baixar Excel</button>
+          </form>
+          <p class="formMessage" id="reportMessage" role="status"></p>
+        </section>
+      </section>
+
       <section class="ticketView" data-page="historico" hidden>
         <section class="panel">
           <div class="panelHead filterHead">

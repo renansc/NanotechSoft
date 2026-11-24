@@ -237,7 +237,8 @@ def api_destinations(app, path, method, query=None):
         return [prefix + view for view in views]
     if app == 'chamados':
         p = path.removeprefix('/apps/chamados/api/')
-        if p == 'bootstrap': views = ['dashboard', 'chamados', 'agenda', 'historico', 'documentos']
+        if p in {'services-report/options', 'services-report/pdf', 'services-report/xlsx'}: views = ['servicos']
+        elif p == 'bootstrap': views = ['dashboard', 'chamados', 'agenda', 'historico', 'documentos']
         elif p.startswith('agenda'): views = ['agenda']
         elif p.startswith('documents'): views = ['documentos', 'chamados', 'historico'] if read else ['documentos']
         elif p == 'similar': views = ['chamados', 'historico']

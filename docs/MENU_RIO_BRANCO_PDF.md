@@ -121,6 +121,7 @@ Desde 20/10/2026, Financeiro faz parte do contrato `rio-branco`, do fallback loc
 | RELATORIOS | riob | Visitas dos pontos de venda | `/apps/riob#vendas:pontosvenda_relatorio` | `pontos_venda` |
 | RELATORIOS | riob | Cargas da semana | `/apps/riob#relatorios:cargas_semana` | `vendas` |
 | RELATORIOS | chamados | Histórico de Soluções | `/apps/chamados?view=historico` | `historico` |
+| RELATORIOS | chamados | Serviços prestados | `/apps/chamados?view=servicos` | `servicos` |
 | RELATORIOS | tecnologia | Historico | `/apps/tecnologia#historico` | `historico` |
 | RELATORIOS | tecnologia | Ocupacao do link | `/apps/tecnologia#ocupacao-link` | `historico` |
 | RELATORIOS | impressoras | Historico de impressoes | `/apps/impressoras#historico` | `historico` |

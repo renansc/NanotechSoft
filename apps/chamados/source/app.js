@@ -79,7 +79,7 @@
   }
 
   function setView(view, updateUrl = true, loadData = true) {
-    const allowed = ["dashboard", "chamados", "agenda", "historico", "documentos"];
+    const allowed = ["dashboard", "chamados", "agenda", "historico", "documentos", "servicos"];
     const selected = allowed.includes(view) ? view : "chamados";
     $$('[data-page]').forEach((page) => { page.hidden = page.dataset.page !== selected; });
     $$('[data-view]').forEach((button) => button.classList.toggle("active", button.dataset.view === selected));
@@ -89,11 +89,58 @@
       if (url.href !== location.href) history.pushState({}, "", url);
       window.dispatchEvent(new Event("nanotech:navigation"));
     }
+    if (selected === "servicos") loadReportOptions();
     if (!loadData) return;
     if (selected === "documentos") loadDocuments();
     if (selected === "agenda") loadAgenda();
     if (selected === "historico") searchSolutions();
   }
+
+  async function loadReportOptions() {
+    const select = $("#reportTicket");
+    const message = $("#reportMessage");
+    if (message.textContent === "Carregando chamados…") return;
+    message.textContent = "Carregando chamados…";
+    try {
+      const { tickets } = await request("/services-report/options");
+      const selected = select.value;
+      select.innerHTML = optionHtml(tickets, "id", (ticket) => ticket.protocolo + " · " + ticket.titulo, "Todos os chamados");
+      select.value = tickets.some((ticket) => String(ticket.id) === selected) ? selected : "";
+      $$("#servicesReport button, #reportTicket").forEach((element) => { element.disabled = false; });
+      message.textContent = "";
+    } catch (error) {
+      message.textContent = error.message;
+    }
+  }
+
+  $("#servicesReport").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const format = event.submitter.value;
+    const ticketId = $("#reportTicket").value;
+    const params = new URLSearchParams(ticketId ? { ticketId } : {});
+    const buttons = $$("#servicesReport button");
+    const message = $("#reportMessage");
+    buttons.forEach((button) => { button.disabled = true; });
+    message.textContent = "Gerando relatório…";
+    try {
+      const response = await fetch(API + "/services-report/" + format + "?" + params);
+      if (!response.ok || response.redirected) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.erro || "Não foi possível baixar o relatório.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "servicos-prestados" + (ticketId ? "-chamado-" + ticketId : "") + "." + format;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      message.textContent = "";
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  });
 
   function priorityBadge(ticket) {
     return `<span class="badge priority-${esc(ticket.priority)}">${esc(label(ticket.priority))}</span>`;
@@ -611,6 +658,7 @@
   async function init() {
     const initial = new URL(window.location.href).searchParams.get("view") || "chamados";
     setView(initial, false, false);
+    if (initial === "servicos") return;
     try {
       state.bootstrap = await request("/bootstrap");
       fillSelects();

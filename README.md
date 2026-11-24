@@ -357,6 +357,10 @@ equipamentos e no perfil `rio-branco`. Reinicios preservam exclusoes e mudancas
 de IP, inclusive quando o cadastro fica vazio. Consulte
 `apps/chamados/README.md` para o fluxo e as rotas.
 
+Em **Relatórios > Chamados > Serviços prestados**, baixe PDF ou Excel com
+todos os chamados ou só o selecionado. Libere `chamados:servicos` em
+**Config > Usuários e acessos**.
+
 Em hosts migrados de outro nome de projeto Compose, mantenha
 `NOTECHSOFT_MYSQL_VOLUME_NAME` apontando para o volume MySQL existente. O update
 nao recria o banco; essa configuracao evita que um futuro `up.sh` selecione um

@@ -70,8 +70,49 @@ class ModuleTaskTests(unittest.TestCase):
             catalog={a['app_key']:{r['key'] for r in a['recursos']} for a in portal.permission_catalog()}
         self.assertEqual({'*','documentos','documentos_cadastrar'},catalog['automacao'])
         self.assertEqual({'*','dashboard','equipamentos','historico','config','backup','rede','rede_scan'},catalog['tecnologia'])
-        self.assertEqual({'*','dashboard','chamados','agenda','historico','documentos'},catalog['chamados'])
         for item in apps:self.assertNotIn('/original',item['standalone_url'])
+
+    def test_services_report_is_in_access_catalog(self):
+        manifest = portal.normalize_app(json.loads((ROOT/'apps/chamados/app.json').read_text()))
+        with mock.patch.object(portal, 'list_apps', return_value=[manifest]):
+            catalog = next(app for app in portal.permission_catalog() if app['app_key'] == 'chamados')
+        self.assertEqual(
+            {'*', 'dashboard', 'chamados', 'agenda', 'historico', 'documentos', 'servicos'},
+            {resource['key'] for resource in catalog['recursos']},
+        )
+
+    def test_services_report_requires_its_own_access(self):
+        base = '/apps/chamados/api/services-report/'
+        paths = ['/apps/chamados?view=servicos', *(base + name for name in ('options', 'pdf', 'xlsx'))]
+        with mock.patch.object(portal, 'get_user_permissions', return_value={'chamados': {'chamados'}}):
+            for path in paths:
+                self.assertEqual(403, self.client.get(path).status_code, path)
+        blocked = '!' + portal.menu_access.resource_key(paths[0])
+        with mock.patch.object(portal, 'get_user_permissions', return_value={'chamados': {'*', blocked}}):
+            for path in paths:
+                self.assertEqual(403, self.client.get(path).status_code, path)
+        with mock.patch.object(portal, 'get_user_permissions', return_value={'chamados': {'servicos'}}):
+            self.assertEqual(200, self.client.get(paths[0]).status_code)
+            with mock.patch.object(portal, 'get_conn') as connect:
+                cursor = connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+                tickets = [{'id': 2, 'protocolo': 'CH-2', 'titulo': '=1+1'},
+                           {'id': 1, 'protocolo': 'CH-1', 'titulo': 'Manutenção'}]
+                cursor.fetchall.return_value = tickets
+                self.assertEqual(tickets, self.client.get(base + 'options').json['tickets'])
+                for file_format, signature in (('pdf', b'%PDF'), ('xlsx', b'PK')):
+                    cursor.fetchall.side_effect = [tickets, []]
+                    response = self.client.get(base + file_format)
+                    self.assertEqual(200, response.status_code)
+                    self.assertTrue(response.data.startswith(signature))
+                    self.assertNotIn('WHERE c.id', cursor.execute.call_args.args[0])
+                    cursor.fetchall.side_effect = [tickets[:1], []]
+                    response = self.client.get(base + file_format + '?ticketId=2')
+                    self.assertEqual(200, response.status_code)
+                    self.assertEqual((2,), cursor.execute.call_args.args[1])
+                    self.assertIn('chamado-2', response.headers['Content-Disposition'])
+                    cursor.fetchall.side_effect = [[]]
+                    self.assertEqual(404, self.client.get(base + file_format + '?ticketId=3').status_code)
+                    self.assertEqual(400, self.client.get(base + file_format + '?ticketId=0').status_code)
 
     def test_automation_extracts_only_task_from_every_template(self):
         for path in ('/','/maquinas','/motores','/sensores/drivers','/historico','/alarmes','/tempo-real','/setores','/documentacao','/documentacao/cadastrar'):

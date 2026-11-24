@@ -50,6 +50,11 @@
         "nome": "Histórico de Soluções",
         "url": "/apps/chamados?view=historico",
         "recurso": "historico"
+      },
+      {
+        "nome": "Serviços prestados",
+        "url": "/apps/chamados?view=servicos",
+        "recurso": "servicos"
       }
     ]
   },
@@ -83,6 +88,11 @@
             "nome": "Histórico de Soluções",
             "url": "/apps/chamados?view=historico",
             "recurso": "historico"
+          },
+          {
+            "nome": "Serviços prestados",
+            "url": "/apps/chamados?view=servicos",
+            "recurso": "servicos"
           }
         ],
         "workflow": [

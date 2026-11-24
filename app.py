@@ -1896,6 +1896,8 @@ def enforce_app_permission():
     if not user_is_admin(usuario):
         recursos = get_user_permissions(usuario).get(app_key, set())
         if "*" not in recursos:
+            if path.startswith("/apps/chamados/api/services-report/") and "servicos" not in recursos:
+                return jsonify({"erro": "relatório não liberado para este usuário"}), 403
             if app_key == "automacao":
                 relative_automation = path.removeprefix("/apps/automacao").removeprefix("/original").strip("/")
                 if relative_automation in {"arduino", "api/arduino"}:
@@ -5277,6 +5279,7 @@ def static_app_active_page(app_key, subpath):
             "dashboard": "dashboards",
             "documentos": "docs" if configured_client_id() == "rio-branco" else "cadastros",
             "historico": "relatorios",
+            "servicos": "relatorios",
         }.get(view, "workflow")
     return "dashboards"
 
@@ -6678,6 +6681,58 @@ def chamados_agenda_update_api(agenda_id):
         cur.close()
         conn.close()
     return jsonify({"item": chamado_public_agenda(get_chamado_agenda_item(agenda_id))})
+
+
+@app.get("/apps/chamados/api/services-report/options")
+@login_required
+def chamados_report_options_api():
+    with get_conn() as conn, conn.cursor(dictionary=True) as cur:
+        cur.execute("SELECT id, protocolo, titulo FROM chamados ORDER BY id DESC")
+        return jsonify({"tickets": cur.fetchall()})
+
+
+@app.get("/apps/chamados/api/services-report/<any(pdf,xlsx):file_format>")
+@login_required
+def chamados_services_report_api(file_format):
+    from apps.chamados.source.services_report import build_report
+
+    try:
+        ticket_id = chamado_optional_int(request.args["ticketId"]) if "ticketId" in request.args else None
+        if "ticketId" in request.args and not ticket_id:
+            raise ValueError()
+    except ValueError:
+        return jsonify({"erro": "Informe um chamado válido."}), 400
+
+    where = " WHERE c.id=%s" if ticket_id else ""
+    params = (ticket_id,) if ticket_id else ()
+    with get_conn() as conn, conn.cursor(dictionary=True) as cur:
+        cur.execute(CHAMADO_SELECT + where + " ORDER BY c.id DESC", params)
+        tickets = [chamado_public_row(row) for row in cur.fetchall()]
+        if ticket_id and not tickets:
+            return jsonify({"erro": "Chamado não encontrado."}), 404
+        cur.execute(
+            """
+            SELECT i.*, u.nome AS autor_nome
+            FROM chamados_intervencoes i
+            JOIN chamados c ON c.id=i.chamado_id
+            LEFT JOIN usuarios u ON u.id=i.autor_id
+            """ + where + " ORDER BY c.id DESC, i.created_at, i.id",
+            params,
+        )
+        interventions = {}
+        for row in cur.fetchall():
+            interventions.setdefault(row["chamado_id"], []).append(chamado_public_intervention(row))
+
+    output = build_report(file_format, tickets, interventions)
+    suffix = f"-chamado-{ticket_id}" if ticket_id else ""
+    mime = {
+        "pdf": "application/pdf",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }
+    response = send_file(output, mimetype=mime[file_format], as_attachment=True,
+                         download_name=f"servicos-prestados{suffix}.{file_format}")
+    response.cache_control.no_store = True
+    return response
 
 
 @app.route("/apps/chamados/api/tickets", methods=["GET", "POST"])
