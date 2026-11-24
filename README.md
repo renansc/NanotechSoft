@@ -358,7 +358,7 @@ de IP, inclusive quando o cadastro fica vazio. Consulte
 `apps/chamados/README.md` para o fluxo e as rotas.
 
 Em **Relatórios > Chamados > Serviços prestados**, baixe PDF ou Excel com
-todos os chamados ou só o selecionado. Libere `chamados:servicos` em
+todos os chamados ou só o selecionado, com uma linha por item do histórico. Libere `chamados:servicos` em
 **Config > Usuários e acessos**.
 
 Em hosts migrados de outro nome de projeto Compose, mantenha

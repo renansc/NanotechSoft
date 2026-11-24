@@ -116,8 +116,11 @@ backup de dados do servidor separadamente do código.
 Em **Relatórios > Chamados > Serviços prestados**, escolha todos os chamados
 ou selecione um protocolo e baixe o PDF ou o Excel (.xlsx). Todos inclui
 qualquer status e o histórico completo, independentemente dos filtros da fila.
-O Excel tem abas Chamados e Intervenções, ligadas pelo protocolo. As datas
-usam o horário de São Paulo.
+Cada linha do PDF e da primeira aba **Histórico** do Excel corresponde a um
+registro da linha do tempo do chamado, incluindo mudanças de status, comentários
+e intervenções. A ordem de cada chamado é cronológica. A aba **Chamados** do
+Excel contém os dados gerais, inclusive de chamados sem itens de histórico.
+As datas usam o horário de São Paulo.
 
 O recurso `chamados:servicos` aparece em **Config > Usuários e acessos**,
 inclusive no Rio Branco. O servidor verifica o contrato, a sessão e os

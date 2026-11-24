@@ -4,9 +4,10 @@ from io import BytesIO
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate
 from xlsxwriter import Workbook
 
 
@@ -21,7 +22,7 @@ TICKET_FIELDS = (
     ("symptoms", "Sintomas"), ("rootCause", "Causa raiz"), ("resolution", "Solução"),
 )
 INTERVENTION_FIELDS = (
-    ("createdAt", "Data"), ("authorName", "Autor"), ("type", "Tipo"),
+    ("id", "Item"), ("createdAt", "Data"), ("authorName", "Autor"), ("type", "Tipo"),
     ("minutesSpent", "Tempo (min)"), ("previousStatus", "Status anterior"),
     ("newStatus", "Novo status"), ("description", "Registro"),
     ("resolution", "Solução aplicada"),
@@ -38,44 +39,60 @@ def field_value(row, key):
     return value
 
 
+HISTORY_FIELDS = TICKET_FIELDS[:2] + INTERVENTION_FIELDS
+
+
+def history_rows(tickets, interventions):
+    for ticket in tickets:
+        for item in interventions.get(ticket["id"], ()):
+            yield (
+                ticket["protocol"], ticket["title"],
+                *(field_value(item, key) for key, _ in INTERVENTION_FIELDS),
+            )
+
+
 def build_report(file_format, tickets, interventions):
     output = BytesIO()
+    total = sum(len(items) for items in interventions.values())
     if file_format == "pdf":
         styles = getSampleStyleSheet()
+        cell_style = ParagraphStyle("HistoryCell", fontSize=8, leading=10)
+        header_style = ParagraphStyle("HistoryHeader", parent=cell_style, fontName="Helvetica-Bold")
+
+        def cell(value, style=cell_style):
+            return Paragraph(escape(str(value)).replace("\n", "<br/>"), style)
+
         story = [
             Paragraph(TITLE, styles["Title"]),
-            Paragraph(f"Chamados: {len(tickets)} · Horário de São Paulo", styles["Normal"]),
+            Paragraph(f"Chamados: {len(tickets)} · Itens do histórico: {total} · Horário de São Paulo",
+                      styles["BodyText"]),
         ]
-        for ticket in tickets:
-            heading = escape(f'{ticket["protocol"]} — {ticket["title"]}')
-            story.append(Paragraph(heading, styles["Heading2"]))
-            for key, label in TICKET_FIELDS[2:]:
-                value = field_value(ticket, key)
-                if value != "":
-                    text = escape(str(value)).replace("\n", "<br/>")
-                    story.append(Paragraph(f"<b>{label}</b> {text}", styles["BodyText"]))
-            history = interventions.get(ticket["id"], [])
-            story.append(Paragraph("Intervenções", styles["Heading3"]))
-            if not history:
-                story.append(Paragraph("Nenhuma intervenção registrada.", styles["BodyText"]))
-            for intervention in history:
-                for index, (key, label) in enumerate(INTERVENTION_FIELDS):
-                    value = field_value(intervention, key)
-                    if value != "":
-                        text = escape(str(value)).replace("\n", "<br/>")
-                        style = "Heading4" if index == 0 else "BodyText"
-                        story.append(Paragraph(f"<b>{label}</b> {text}", styles[style]))
-        SimpleDocTemplate(output, pagesize=A4, title=TITLE).build(story)
+        if total:
+            rows = [[cell(label, header_style) for _, label in HISTORY_FIELDS]]
+            rows.extend([cell(value) for value in row] for row in history_rows(tickets, interventions))
+            story.append(LongTable(
+                rows, colWidths=[72, 86, 32, 58, 62, 63, 45, 58, 58, 121, 120],
+                repeatRows=1, splitInRow=1,
+                style=[
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#DCE8F2")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#CAD4DE")),
+                ],
+            ))
+        else:
+            story.append(Paragraph("Nenhum item de histórico registrado.", styles["BodyText"]))
+        SimpleDocTemplate(
+            output, pagesize=landscape(A4), leftMargin=25, rightMargin=25,
+            topMargin=30, bottomMargin=30, title=TITLE,
+        ).build(story)
     else:
         with Workbook(output, {"strings_to_formulas": False, "strings_to_urls": False}) as workbook:
             workbook.set_properties({"title": TITLE, "comments": "Datas no horário de São Paulo."})
             header = workbook.add_format({"bold": True, "bg_color": "#DCE8F2"})
             sheets = (
+                ("Histórico", HISTORY_FIELDS, history_rows(tickets, interventions)),
                 ("Chamados", TICKET_FIELDS,
                  (tuple(field_value(ticket, key) for key, _ in TICKET_FIELDS) for ticket in tickets)),
-                ("Intervenções", (("protocol", "Protocolo"),) + INTERVENTION_FIELDS,
-                 ((ticket["protocol"], *(field_value(row, key) for key, _ in INTERVENTION_FIELDS))
-                  for ticket in tickets for row in interventions.get(ticket["id"], []))),
             )
             for name, fields, rows in sheets:
                 sheet = workbook.add_worksheet(name)
@@ -87,6 +104,6 @@ def build_report(file_format, tickets, interventions):
                 for last_row, row in enumerate(rows, 1):
                     sheet.write_row(last_row, 0, row)
                 sheet.autofilter(0, 0, last_row, len(fields) - 1)
-                sheet.freeze_panes(1, 1)
+                sheet.freeze_panes(1, 2)
     output.seek(0)
     return output

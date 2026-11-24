@@ -3,9 +3,12 @@ import json
 import re
 import unittest
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from unittest import mock
+from zipfile import ZipFile
+from pypdf import PdfReader
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 import app as portal
 
@@ -99,17 +102,40 @@ class ModuleTaskTests(unittest.TestCase):
                            {'id': 1, 'protocolo': 'CH-1', 'titulo': 'Manutenção'}]
                 cursor.fetchall.return_value = tickets
                 self.assertEqual(tickets, self.client.get(base + 'options').json['tickets'])
+                items = [
+                    {'id': 11, 'chamado_id': 2, 'tipo': 'STATUS', 'descricao': 'ABERTURA_TESTE'},
+                    {'id': 12, 'chamado_id': 2, 'tipo': 'COMENTARIO', 'descricao': 'COMENTARIO_TESTE'},
+                    {'id': 13, 'chamado_id': 1, 'tipo': 'SOLUCAO',
+                     'descricao': 'SERVICO_TESTE ' + 'registro extenso ' * 450 + 'FIM_TESTE'},
+                ]
+
+                def history_text(response, file_format, rows):
+                    content = BytesIO(response.data)
+                    if file_format == 'pdf':
+                        return '\n'.join(page.extract_text() for page in PdfReader(content).pages)
+                    with ZipFile(content) as workbook:
+                        sheet = workbook.read('xl/worksheets/sheet1.xml').decode()
+                        self.assertEqual(rows + 1, sheet.count('<row '))
+                        return workbook.read('xl/sharedStrings.xml').decode()
+
                 for file_format, signature in (('pdf', b'%PDF'), ('xlsx', b'PK')):
-                    cursor.fetchall.side_effect = [tickets, []]
+                    cursor.fetchall.side_effect = [tickets, items]
                     response = self.client.get(base + file_format)
                     self.assertEqual(200, response.status_code)
                     self.assertTrue(response.data.startswith(signature))
                     self.assertNotIn('WHERE c.id', cursor.execute.call_args.args[0])
-                    cursor.fetchall.side_effect = [tickets[:1], []]
+                    text = history_text(response, file_format, 3)
+                    for marker in ('ABERTURA_TESTE', 'COMENTARIO_TESTE', 'SERVICO_TESTE', 'FIM_TESTE'):
+                        self.assertIn(marker, text)
+                    cursor.fetchall.side_effect = [tickets[:1], items[:2]]
                     response = self.client.get(base + file_format + '?ticketId=2')
                     self.assertEqual(200, response.status_code)
                     self.assertEqual((2,), cursor.execute.call_args.args[1])
                     self.assertIn('chamado-2', response.headers['Content-Disposition'])
+                    text = history_text(response, file_format, 2)
+                    self.assertIn('ABERTURA_TESTE', text)
+                    self.assertIn('COMENTARIO_TESTE', text)
+                    self.assertNotIn('SERVICO_TESTE', text)
                     cursor.fetchall.side_effect = [[]]
                     self.assertEqual(404, self.client.get(base + file_format + '?ticketId=3').status_code)
                     self.assertEqual(400, self.client.get(base + file_format + '?ticketId=0').status_code)
