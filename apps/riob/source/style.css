@@ -1545,6 +1545,13 @@ button:hover{ background:#e68900; }
 .vendas-diario-leitura-item--interrompido{border-left-color:#dc2626}.vendas-diario-leitura-item--interrompido header span{background:#fee2e2;color:#991b1b}
 .vendas-diario-leitura-item--parcial{border-left-color:#d97706}.vendas-diario-leitura-item--parcial header span,.vendas-diario-leitura-item--em_andamento header span{background:#fef3c7;color:#92400e}
 .vendas-diario-leitura-item--sem_arquivos,.vendas-diario-leitura-item--nunca_executado,.vendas-diario-leitura-item--desabilitado{border-left-color:#64748b}
+.vendas-sellout-conferencia{margin:12px 0 14px;padding:12px;border:1px solid #bfdbfe;border-radius:10px;background:#eff6ff}
+.vendas-sellout-conferencia-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.vendas-sellout-conferencia h4{margin:0 0 7px;color:#1e3a8a}
+.vendas-sellout-table-wrap{overflow:auto;max-height:330px;border:1px solid #dbeafe;border-radius:8px;background:#fff}
+.vendas-sellout-table-wrap table{margin:0;min-width:760px}
+.vendas-sellout-acoes{display:flex;gap:6px;flex-wrap:wrap}
+.vendas-sellout-acoes button{padding:6px 9px;white-space:nowrap}
 @media(max-width:1000px){.vendas-diario-leitura-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.vendas-diario-leitura-grid{grid-template-columns:1fr}}
 .vendas-diario-erros{margin:12px 0 14px;padding:14px;border:1px solid #fecaca;border-radius:10px;background:#fff7f7}

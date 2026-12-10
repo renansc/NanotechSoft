@@ -1963,6 +1963,8 @@ def ensure_schema():
             ajudante1_nome VARCHAR(255) DEFAULT '',
             ajudante2_codigo VARCHAR(40) DEFAULT '',
             ajudante2_nome VARCHAR(255) DEFAULT '',
+            registro_fingerprint CHAR(64) DEFAULT NULL,
+            sellout_importacao_id BIGINT DEFAULT NULL,
             criado_em DATETIME DEFAULT CURRENT_TIMESTAMP,
             INDEX idx_vendas_relatorio_itens_import (import_id),
             INDEX idx_vendas_relatorio_itens_vendedor (import_id, vendedor_key_upper),
@@ -1973,7 +1975,9 @@ def ensure_schema():
             INDEX idx_vendas_relatorio_itens_data_cliente (import_id, data_ref, cliente_norm),
             INDEX idx_vendas_relatorio_itens_data_grupo (import_id, data_ref, grupo_norm),
             INDEX idx_vendas_relatorio_itens_mapa (import_id, mapa_numero),
-            INDEX idx_vendas_relatorio_itens_cliente_codigo (import_id, cliente_codigo)
+            INDEX idx_vendas_relatorio_itens_cliente_codigo (import_id, cliente_codigo),
+            INDEX idx_vendas_relatorio_itens_fingerprint (import_id, registro_fingerprint),
+            INDEX idx_vendas_relatorio_itens_sellout_importacao (sellout_importacao_id)
         )
         """)
         cur.execute("""
@@ -1985,6 +1989,47 @@ def ensure_schema():
             rows_importadas INT NOT NULL,
             importado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (import_id, competencia)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS vendas_sellout_importacoes (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            assinatura CHAR(64) NOT NULL,
+            source_signature VARCHAR(700) NOT NULL DEFAULT '',
+            source_path VARCHAR(1000) NOT NULL DEFAULT '',
+            source_name VARCHAR(500) NOT NULL DEFAULT '',
+            competencias_json LONGTEXT NULL,
+            linhas_lidas INT NOT NULL DEFAULT 0,
+            linhas_importadas INT NOT NULL DEFAULT 0,
+            duplicadas_pendentes INT NOT NULL DEFAULT 0,
+            duplicadas_confirmadas INT NOT NULL DEFAULT 0,
+            duplicadas_rejeitadas INT NOT NULL DEFAULT 0,
+            status VARCHAR(30) NOT NULL DEFAULT 'concluida',
+            importado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            atualizado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_vendas_sellout_importacoes_assinatura (assinatura),
+            INDEX idx_vendas_sellout_importacoes_data (importado_em)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """)
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS vendas_sellout_pendencias (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            importacao_id BIGINT NOT NULL,
+            competencia DATE NOT NULL,
+            data_ref DATE NULL,
+            fonte_nome VARCHAR(255) NOT NULL DEFAULT '',
+            fonte_linha INT NOT NULL DEFAULT 0,
+            motivo VARCHAR(60) NOT NULL DEFAULT 'duplicada_base',
+            registro_fingerprint CHAR(64) NOT NULL,
+            registro_json LONGTEXT NOT NULL,
+            resumo_json LONGTEXT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'pendente',
+            decidido_por VARCHAR(180) NOT NULL DEFAULT '',
+            decidido_em DATETIME NULL,
+            criado_em DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_vendas_sellout_pendencias_status (status, criado_em),
+            INDEX idx_vendas_sellout_pendencias_importacao (importacao_id),
+            INDEX idx_vendas_sellout_pendencias_fingerprint (registro_fingerprint)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """)
         cur.execute("""
@@ -3116,6 +3161,8 @@ def ensure_schema():
             "ALTER TABLE vendas_relatorio_itens ADD COLUMN ajudante1_nome VARCHAR(255) DEFAULT ''",
             "ALTER TABLE vendas_relatorio_itens ADD COLUMN ajudante2_codigo VARCHAR(40) DEFAULT ''",
             "ALTER TABLE vendas_relatorio_itens ADD COLUMN ajudante2_nome VARCHAR(255) DEFAULT ''",
+            "ALTER TABLE vendas_relatorio_itens ADD COLUMN registro_fingerprint CHAR(64) DEFAULT NULL",
+            "ALTER TABLE vendas_relatorio_itens ADD COLUMN sellout_importacao_id BIGINT DEFAULT NULL",
         ):
             try:
                 cur.execute(stmt)
@@ -3127,6 +3174,8 @@ def ensure_schema():
             "ALTER TABLE vendas_relatorio_itens ADD INDEX idx_vendas_relatorio_itens_data_grupo (import_id, data_ref, grupo_norm)",
             "ALTER TABLE vendas_relatorio_itens ADD INDEX idx_vendas_relatorio_itens_mapa (import_id, mapa_numero)",
             "ALTER TABLE vendas_relatorio_itens ADD INDEX idx_vendas_relatorio_itens_cliente_codigo (import_id, cliente_codigo)",
+            "ALTER TABLE vendas_relatorio_itens ADD INDEX idx_vendas_relatorio_itens_fingerprint (import_id, registro_fingerprint)",
+            "ALTER TABLE vendas_relatorio_itens ADD INDEX idx_vendas_relatorio_itens_sellout_importacao (sellout_importacao_id)",
         ):
             try:
                 cur.execute(stmt)
@@ -29223,6 +29272,129 @@ def _vendas_importacao_meta(source_path, source_type="csv_relatorios_dir"):
     }
     return cache_id, meta
 
+
+_VENDAS_SELLOUT_ITEM_COLUNAS = (
+    "data_ref", "data_texto", "vendedor_key", "vendedor_key_upper",
+    "vendedor_codigo", "vendedor_nome", "numero_nf", "cliente_codigo",
+    "cliente", "cliente_norm", "cidade", "rota_codigo", "rota_nome",
+    "mapa_numero", "endereco", "bairro", "uf", "data_pedido", "grupo_raw",
+    "grupo_norm", "categoria_norm", "produto_codigo", "produto",
+    "tipo_operacao", "condicao", "tab_venda", "quantidade", "litros",
+    "caixas", "caixa_fisica", "peso", "valor_venda", "valor_devolvido",
+    "bonificacao", "valor_liquido", "quantidade_devolvida",
+    "litro_devolvido", "caixa_devolvida", "motorista_codigo",
+    "motorista_nome", "ajudante1_codigo", "ajudante1_nome",
+    "ajudante2_codigo", "ajudante2_nome",
+)
+_VENDAS_SELLOUT_DECIMAIS_3 = {
+    "quantidade", "litros", "caixas", "caixa_fisica", "peso",
+    "quantidade_devolvida", "litro_devolvido", "caixa_devolvida",
+}
+_VENDAS_SELLOUT_DECIMAIS_2 = {
+    "valor_venda", "valor_devolvido", "bonificacao", "valor_liquido",
+}
+_VENDAS_SELLOUT_INSERT_SQL = f"""
+    INSERT INTO vendas_relatorio_itens (
+        import_id, {', '.join(_VENDAS_SELLOUT_ITEM_COLUNAS)},
+        registro_fingerprint, sellout_importacao_id
+    ) VALUES ({', '.join(['%s'] * (len(_VENDAS_SELLOUT_ITEM_COLUNAS) + 3))})
+"""
+
+
+def _vendas_sellout_valor_canonico(campo, valor):
+    if campo in {"data_ref", "data_pedido"}:
+        if isinstance(valor, (datetime.date, datetime.datetime)):
+            return valor.strftime("%Y-%m-%d")
+        return _as_str(valor)[:10]
+    if campo == "tab_venda":
+        return str(_as_int(valor, 0))
+    escala = 3 if campo in _VENDAS_SELLOUT_DECIMAIS_3 else 2 if campo in _VENDAS_SELLOUT_DECIMAIS_2 else None
+    if escala is not None:
+        try:
+            numero = Decimal(str(valor or 0)).quantize(Decimal(1).scaleb(-escala), rounding=ROUND_HALF_UP)
+        except (InvalidOperation, ValueError):
+            numero = Decimal(0)
+        return format(numero, f".{escala}f")
+    return _as_str(valor)
+
+
+def _vendas_sellout_registro_objeto(valores):
+    return {
+        campo: _vendas_sellout_valor_canonico(campo, valor)
+        for campo, valor in zip(_VENDAS_SELLOUT_ITEM_COLUNAS, valores)
+    }
+
+
+def _vendas_sellout_fingerprint(valores):
+    serializado = json.dumps(
+        _vendas_sellout_registro_objeto(valores),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(serializado.encode("utf-8")).hexdigest()
+
+
+def _vendas_sellout_valores_do_objeto(registro):
+    valores = []
+    for campo in _VENDAS_SELLOUT_ITEM_COLUNAS:
+        valor = registro.get(campo, "")
+        if campo in {"data_ref", "data_pedido"}:
+            valor = datetime.date.fromisoformat(valor) if valor else None
+        elif campo == "tab_venda":
+            valor = _as_int(valor, 0)
+        elif campo in _VENDAS_SELLOUT_DECIMAIS_3 | _VENDAS_SELLOUT_DECIMAIS_2:
+            valor = Decimal(str(valor or 0))
+        valores.append(valor)
+    return tuple(valores)
+
+
+def _vendas_sellout_resumo_registro(registro):
+    return {
+        "data": registro.get("data_ref") or "",
+        "vendedor": registro.get("vendedor_nome") or registro.get("vendedor_key") or "",
+        "cliente": registro.get("cliente") or "",
+        "produto": registro.get("produto") or "",
+        "numero_nf": registro.get("numero_nf") or "",
+        "mapa": registro.get("mapa_numero") or "",
+        "quantidade": registro.get("quantidade") or "0.000",
+        "valor": registro.get("valor_venda") or "0.00",
+    }
+
+
+def _vendas_sellout_fingerprints_existentes(cur, cache_id, periodos):
+    existentes = Counter()
+    atualizacoes = []
+    colunas = ", ".join(_VENDAS_SELLOUT_ITEM_COLUNAS)
+    for inicio, fim in periodos:
+        cur.execute(
+            """SELECT id, registro_fingerprint
+                FROM vendas_relatorio_itens
+                WHERE import_id=%s AND data_ref >= %s AND data_ref < %s""",
+            (cache_id, inicio, fim),
+        )
+        for row in cur.fetchall():
+            fingerprint = _as_str(row[1])
+            if fingerprint:
+                existentes[fingerprint] += 1
+        cur.execute(
+            f"""SELECT id, {colunas}
+                FROM vendas_relatorio_itens
+                WHERE import_id=%s AND data_ref >= %s AND data_ref < %s
+                  AND (registro_fingerprint IS NULL OR registro_fingerprint='')""",
+            (cache_id, inicio, fim),
+        )
+        for row in cur.fetchall():
+            fingerprint = _vendas_sellout_fingerprint(row[1:])
+            existentes[fingerprint] += 1
+            atualizacoes.append((fingerprint, row[0]))
+    if atualizacoes:
+        cur.executemany(
+            "UPDATE vendas_relatorio_itens SET registro_fingerprint=%s WHERE id=%s",
+            atualizacoes,
+        )
+    return existentes
+
 def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir", mensal=None):
     source_path = _as_str(source_path)
     if not source_path or not os.path.exists(source_path):
@@ -29244,12 +29416,21 @@ def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir
     total_rows = 0
     lote = []
     regras_importacao = _vendas_import_regras_carregar()
+    acumular = bool(mensal and mensal.get("acumular"))
+    importacao_sellout_id = None
+    existentes = Counter() if acumular else {}
+    pendencias = []
+    linhas_aceitas = 0
+    linhas_importadas_lote = 0
 
     def _flush_rows():
         nonlocal lote, total_rows
         if not lote:
             return
-        cur.executemany("""
+        if acumular:
+            cur.executemany(_VENDAS_SELLOUT_INSERT_SQL, lote)
+        else:
+            cur.executemany("""
             INSERT INTO vendas_relatorio_itens (
                 import_id, data_ref, data_texto, vendedor_key, vendedor_key_upper, vendedor_codigo,
                 vendedor_nome, numero_nf, cliente_codigo, cliente, cliente_norm, cidade,
@@ -29266,7 +29447,7 @@ def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir
                 %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                 %s, %s, %s, %s, %s
             )
-        """, lote)
+            """, lote)
         total_rows += len(lote)
         lote = []
 
@@ -29298,12 +29479,50 @@ def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir
                 mensal = {**mensal, "periodos": periodos,
                           "rows": [row for row in mensal["rows"] if row["_competencia"] in competencias]}
             cur.execute("INSERT IGNORE INTO vendas_relatorios_importados (id) VALUES (%s)", (cache_id,))
-            for inicio, fim in mensal["periodos"]:
-                if historico:
-                    continue
-                cur.execute("DELETE FROM vendas_relatorio_itens WHERE import_id=%s AND data_ref >= %s AND data_ref < %s",
-                            (cache_id, inicio, fim))
-            fieldnames, linhas_relatorio = mensal["fieldnames"], mensal["rows"]
+            if acumular:
+                assinatura_lote = hashlib.sha256(
+                    meta["source_signature"].encode("utf-8")
+                ).hexdigest()
+                cur.execute(
+                    "SELECT id FROM vendas_sellout_importacoes WHERE assinatura=%s LIMIT 1",
+                    (assinatura_lote,),
+                )
+                lote_anterior = cur.fetchone()
+                if lote_anterior:
+                    return {
+                        "id": cache_id,
+                        "importacao_sellout": {
+                            "id": lote_anterior[0], "repetida": True,
+                            "linhas_importadas": 0, "duplicadas_pendentes": 0,
+                        },
+                    }
+                existentes = _vendas_sellout_fingerprints_existentes(
+                    cur, cache_id, mensal["periodos"]
+                )
+                cur.execute("""
+                    INSERT INTO vendas_sellout_importacoes
+                        (assinatura, source_signature, source_path, source_name,
+                         competencias_json, linhas_lidas, status)
+                    VALUES (%s,%s,%s,%s,%s,%s,'processando')
+                """, (
+                    assinatura_lote,
+                    meta["source_signature"],
+                    meta["source_path"],
+                    meta["source_name"],
+                    json.dumps([inicio.strftime("%Y-%m") for inicio, _ in mensal["periodos"]]),
+                    len(mensal["rows"]) + len(mensal.get("duplicadas_rows") or []),
+                ))
+                importacao_sellout_id = cur.lastrowid
+            else:
+                for inicio, fim in mensal["periodos"]:
+                    if historico:
+                        continue
+                    cur.execute("DELETE FROM vendas_relatorio_itens WHERE import_id=%s AND data_ref >= %s AND data_ref < %s",
+                                (cache_id, inicio, fim))
+            fieldnames = mensal["fieldnames"]
+            linhas_relatorio = list(mensal["rows"])
+            if acumular:
+                linhas_relatorio.extend(mensal.get("duplicadas_rows") or [])
         else:
             cur.execute("DELETE FROM vendas_relatorio_itens WHERE import_id=%s", (cache_id,))
             fieldnames, linhas_relatorio = _vendas_relatorio_dict_rows(source_path)
@@ -29333,8 +29552,7 @@ def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir
             if not cliente_norm:
                 cliente_norm = cliente.upper()
             data_texto = (data_ref.strftime("%d/%m/%Y") if raw_bruto.get("_data_real") else data_ref.strftime("%m/%Y (mensal)")) if mensal is not None else _as_str(row.get("data"))
-            lote.append((
-                cache_id,
+            valores_item = (
                 data_ref,
                 data_texto,
                 vendedor_key,
@@ -29379,12 +29597,48 @@ def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir
                 _as_str(row.get("ajudante1_nome")),
                 _as_str(row.get("ajudante2_codigo")),
                 _as_str(row.get("ajudante2_nome")),
-            ))
+            )
+            linhas_aceitas += 1
+            if acumular:
+                fingerprint = _vendas_sellout_fingerprint(valores_item)
+                duplicada_entre_fontes = bool(raw_bruto.get("_duplicada_entre_fontes"))
+                duplicada_existente = existentes[fingerprint] > 0
+                if duplicada_existente:
+                    existentes[fingerprint] -= 1
+                if duplicada_entre_fontes or duplicada_existente:
+                    registro = _vendas_sellout_registro_objeto(valores_item)
+                    pendencias.append((
+                        importacao_sellout_id,
+                        raw_bruto["_competencia"],
+                        data_ref,
+                        _as_str(raw_bruto.get("_fonte_nome")),
+                        _as_int(raw_bruto.get("_fonte_linha"), 0),
+                        "duplicada_entre_fontes" if duplicada_entre_fontes else "duplicada_base",
+                        fingerprint,
+                        json.dumps(registro, ensure_ascii=False, separators=(",", ":")),
+                        json.dumps(_vendas_sellout_resumo_registro(registro), ensure_ascii=False, separators=(",", ":")),
+                    ))
+                    continue
+                lote.append((cache_id, *valores_item, fingerprint, importacao_sellout_id))
+                linhas_importadas_lote += 1
+            else:
+                lote.append((cache_id, *valores_item))
             if len(lote) >= 500:
                 _flush_rows()
         _flush_rows()
+        if pendencias:
+            pendencias_sql = """
+                INSERT INTO vendas_sellout_pendencias
+                    (importacao_id, competencia, data_ref, fonte_nome, fonte_linha,
+                     motivo, registro_fingerprint, registro_json, resumo_json)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """
+            # Cada pendencia carrega o registro completo em JSON. Em arquivos
+            # grandes, um unico executemany pode ultrapassar max_allowed_packet.
+            for offset in range(0, len(pendencias), 100):
+                cur.executemany(pendencias_sql, pendencias[offset:offset + 100])
         if mensal is not None:
-            if not total_rows:
+            if not linhas_aceitas:
                 raise ValueError("SELLOUT sem linhas aceitas pelas regras; base anterior preservada.")
             if historico:
                 for inicio, fim in mensal["periodos"]:
@@ -29396,6 +29650,18 @@ def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir
                     """, (cache_id, inicio, meta["source_path"], meta["source_signature"], cache_id, inicio, fim))
             cur.execute("SELECT COUNT(*) FROM vendas_relatorio_itens WHERE import_id=%s", (cache_id,))
             total_rows = cur.fetchone()[0]
+            if acumular:
+                cur.execute("""
+                    UPDATE vendas_sellout_importacoes
+                    SET linhas_importadas=%s, duplicadas_pendentes=%s, status=%s,
+                        atualizado_em=NOW()
+                    WHERE id=%s
+                """, (
+                    linhas_importadas_lote,
+                    len(pendencias),
+                    "pendente" if pendencias else "concluida",
+                    importacao_sellout_id,
+                ))
             if historico:
                 cur.execute("""
                     UPDATE vendas_relatorios_importados SET rows_importadas=%s, updated_at=NOW(),
@@ -29454,7 +29720,15 @@ def _vendas_importar_csv_para_cache(source_path, source_type="csv_relatorios_dir
         _vendas_bonificacoes_cache_limpar(cache_id)
         _vendas_mix_embalagens_cache_limpar(cache_id)
     _vendas_relatorio_cache_limpar(cache_id)
-    return _vendas_db_fetch_import(cache_id) or _vendas_db_row_to_entry(meta)
+    entry = _vendas_db_fetch_import(cache_id) or _vendas_db_row_to_entry(meta)
+    if acumular:
+        entry = dict(entry)
+        entry["importacao_sellout"] = {
+            "id": importacao_sellout_id,
+            "linhas_importadas": linhas_importadas_lote,
+            "duplicadas_pendentes": len(pendencias),
+        }
+    return entry
 
 def _vendas_importar_csv_assincrono(source_path, source_type="csv_relatorios_dir"):
     source_path = _as_str(source_path)
@@ -35925,10 +36199,14 @@ def _vendas_diario_status_sellout(resultado, erro, tentativa_em, diario=False):
         detalhe = fontes_resultado.get(origem_nome, {})
         arquivo_existe = os.path.isfile(source)
         status = status_mapa.get(status_original, "erro" if erro else "desconhecido")
+        linhas = _as_int(detalhe.get("linhas"), 0)
         if erro and not arquivo_existe:
             mensagem = f"Arquivo SELLOUT_{sufixo.upper()}.CSV nao encontrado."
         elif erro:
             mensagem = _as_str(erro)
+        elif status == "sucesso" and detalhe and linhas == 0:
+            status = "sem_alteracoes"
+            mensagem = "Fonte valida sem registros; os dados da outra origem foram incorporados."
         elif status == "sucesso":
             mensagem = f"Fonte lida e incorporada na base {periodicidade} unificada."
         elif status == "sem_alteracoes":
@@ -35941,7 +36219,7 @@ def _vendas_diario_status_sellout(resultado, erro, tentativa_em, diario=False):
             "nome": nome, "caminho": source, "status": status,
             "tentativa_em": tentativa_em,
             "arquivos": 1 if arquivo_existe else 0,
-            "linhas": _as_int(detalhe.get("linhas"), 0),
+            "linhas": linhas,
             "linhas_incluidas": _as_int(detalhe.get("linhas_incluidas"), 0),
             "erros": 1 if erro else 0,
             "mensagem": mensagem,
@@ -40972,7 +41250,9 @@ def liberar_abastecimento():
         "ok": True,
         "id": abastecimento_id,
         "status": "liberado",
-        "pdf_url": f"/api/abastecimentos/{abastecimento_id}/pdf"
+        "pdf_url": _public_riob_path(
+            f"/api/abastecimentos/{abastecimento_id}/pdf"
+        )
     })
 
 @app.route("/api/abastecimentos/<int:abastecimento_id>/abastecer", methods=["PUT"])
@@ -43373,10 +43653,11 @@ def _vendas_sellout_diario_importar():
     sources = fontes_diarias_configuradas(os.environ)
     with snapshots_estaveis(sources) as (snapshots, assinatura):
         fontes = []
-        for item in snapshots:
+        for indice, item in enumerate(snapshots):
             fieldnames, rows = _vendas_relatorio_dict_rows(item["snapshot"])
+            _chave, nome_fonte = _vendas_diario_sellout_chave(item["source"], indice)
             fontes.append({
-                "nome": os.path.basename(os.path.dirname(item["source"])) or item["source"],
+                "nome": nome_fonte.replace("SELLOUT ", ""),
                 "fieldnames": fieldnames,
                 "rows": rows,
             })
@@ -43388,6 +43669,7 @@ def _vendas_sellout_diario_importar():
             "cache_id": "sellout-mensal-continuo",
             "source_type": "sellout_diario_auto",
             "lock_name": "riob_sellout_diario",
+            "acumular": True,
         })
         diario["meta"] = {
             "source_path": " | ".join(sources),
@@ -43408,7 +43690,16 @@ def _vendas_sellout_diario_importar():
     }
     if entry:
         _vendas_cache_set_active(entry["id"])
-        return {"status": "importado", **resumo}
+        revisao = entry.get("importacao_sellout") or {}
+        if revisao.get("repetida"):
+            return {"status": "ja_importado", "importacao_id": revisao.get("id"), **resumo}
+        return {
+            "status": "importado",
+            "importacao_id": revisao.get("id"),
+            "linhas_importadas": revisao.get("linhas_importadas", 0),
+            "duplicadas_pendentes": revisao.get("duplicadas_pendentes", 0),
+            **resumo,
+        }
     entry = _vendas_db_fetch_import("sellout-mensal-continuo") or {}
     if entry.get("source_signature") != diario["meta"]["source_signature"]:
         return {"status": "processando", **resumo}
@@ -43417,16 +43708,284 @@ def _vendas_sellout_diario_importar():
     return {"status": "ja_importado", **resumo}
 
 
+def _vendas_sellout_intervalo_datas(data_inicio, data_fim):
+    def normalizar_data(valor):
+        if isinstance(valor, datetime.datetime):
+            return valor.date()
+        if isinstance(valor, datetime.date):
+            return valor
+        try:
+            return datetime.datetime.strptime(str(valor or "")[:10], "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            return None
+
+    inicio = normalizar_data(data_inicio)
+    fim = normalizar_data(data_fim) or inicio
+    if not inicio:
+        return ""
+    if inicio == fim:
+        return f"{inicio.day}/{inicio.month:02d}/{inicio.year % 100:02d}"
+    if inicio.month == fim.month and inicio.year == fim.year:
+        return f"{inicio.day}-{fim.day}/{inicio.month:02d}/{inicio.year % 100:02d}"
+    return (
+        f"{inicio.day}/{inicio.month:02d}/{inicio.year % 100:02d} a "
+        f"{fim.day}/{fim.month:02d}/{fim.year % 100:02d}"
+    )
+
+
+@app.route("/api/vendas/diario/importacoes", methods=["GET"])
+def vendas_sellout_importacoes_api():
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            SELECT id, source_name, competencias_json, linhas_lidas,
+                   linhas_importadas, duplicadas_pendentes,
+                   duplicadas_confirmadas, duplicadas_rejeitadas, status,
+                   importado_em, atualizado_em
+            FROM vendas_sellout_importacoes
+            ORDER BY id DESC
+            LIMIT 30
+        """)
+        rows_importacao = cur.fetchall()
+        periodo_por_importacao = {}
+        ids_importacao = [row[0] for row in rows_importacao]
+        if ids_importacao:
+            placeholders = ",".join(["%s"] * len(ids_importacao))
+            parametros = tuple(ids_importacao) + tuple(ids_importacao)
+            cur.execute(f"""
+                SELECT importacao_id, MIN(data_ref), MAX(data_ref)
+                FROM (
+                    SELECT sellout_importacao_id AS importacao_id, data_ref
+                    FROM vendas_relatorio_itens
+                    WHERE sellout_importacao_id IN ({placeholders})
+                      AND data_ref IS NOT NULL
+                    UNION ALL
+                    SELECT importacao_id, data_ref
+                    FROM vendas_sellout_pendencias
+                    WHERE importacao_id IN ({placeholders})
+                      AND data_ref IS NOT NULL
+                ) AS datas_importadas
+                GROUP BY importacao_id
+            """, parametros)
+            periodo_por_importacao = {
+                row[0]: (row[1], row[2]) for row in cur.fetchall()
+            }
+        importacoes = []
+        for row in rows_importacao:
+            try:
+                competencias = json.loads(row[2] or "[]")
+            except (TypeError, ValueError):
+                competencias = []
+            importacoes.append({
+                "id": row[0], "arquivo": row[1], "competencias": competencias,
+                "linhas_lidas": row[3], "linhas_importadas": row[4],
+                "duplicadas_pendentes": row[5], "duplicadas_confirmadas": row[6],
+                "duplicadas_rejeitadas": row[7], "status": row[8],
+                "importado_em": _fmt_dt(row[9]), "atualizado_em": _fmt_dt(row[10]),
+                "periodo_datas": _vendas_sellout_intervalo_datas(
+                    *periodo_por_importacao.get(row[0], (None, None))
+                ),
+            })
+        cur.execute("""
+            SELECT motivo, COUNT(*)
+            FROM vendas_sellout_pendencias
+            WHERE status='pendente'
+            GROUP BY motivo
+        """)
+        pendentes_por_tipo = {
+            _as_str(row[0]) or "outro": _as_int(row[1], 0)
+            for row in cur.fetchall()
+        }
+        total_pendentes = sum(pendentes_por_tipo.values())
+        motivos_duplicidade = {"duplicada_base", "duplicada_entre_fontes"}
+        duplicadas_pendentes = sum(
+            quantidade for motivo, quantidade in pendentes_por_tipo.items()
+            if motivo in motivos_duplicidade
+        )
+        cur.execute("""
+            SELECT p.id, p.importacao_id, p.fonte_nome, p.fonte_linha, p.motivo,
+                   p.resumo_json, p.criado_em
+            FROM vendas_sellout_pendencias p
+            WHERE p.status='pendente'
+            ORDER BY p.id
+            LIMIT 100
+        """)
+        pendencias = []
+        for row in cur.fetchall():
+            try:
+                resumo = json.loads(row[5] or "{}")
+            except (TypeError, ValueError):
+                resumo = {}
+            pendencias.append({
+                "id": row[0], "importacao_id": row[1], "fonte": row[2],
+                "linha": row[3], "motivo": row[4], "registro": resumo,
+                "criado_em": _fmt_dt(row[6]),
+            })
+        return jsonify({
+            "importacoes": importacoes,
+            "pendencias": pendencias,
+            "total_pendentes": total_pendentes,
+            "duplicadas_pendentes": duplicadas_pendentes,
+            "pendentes_por_tipo": pendentes_por_tipo,
+            "limite_pendencias": 100,
+        })
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route("/api/vendas/diario/importacoes/pendencias/rejeitar-duplicados", methods=["POST"])
+def vendas_sellout_rejeitar_duplicados_api():
+    """Rejeita em lote somente pendencias classificadas como duplicidade."""
+    usuario = (
+        _as_str(request.headers.get("X-Usuario-Nome"))
+        or _as_str(request.headers.get("X-Usuario-Login"))
+        or _as_str(request.headers.get("X-Usuario-Id"))
+        or "usuario"
+    )[:180]
+    motivos = ("duplicada_base", "duplicada_entre_fontes")
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            SELECT id, importacao_id
+            FROM vendas_sellout_pendencias
+            WHERE status='pendente' AND motivo IN (%s,%s)
+            FOR UPDATE
+        """, motivos)
+        pendencias = cur.fetchall()
+        por_importacao = Counter(_as_int(row[1], 0) for row in pendencias)
+        if pendencias:
+            cur.execute("""
+                UPDATE vendas_sellout_pendencias
+                SET status='rejeitada', decidido_por=%s, decidido_em=NOW()
+                WHERE status='pendente' AND motivo IN (%s,%s)
+            """, (usuario, *motivos))
+            for importacao_id, quantidade in por_importacao.items():
+                cur.execute("""
+                    SELECT COUNT(*)
+                    FROM vendas_sellout_pendencias
+                    WHERE importacao_id=%s AND status='pendente'
+                """, (importacao_id,))
+                restantes = _as_int(cur.fetchone()[0], 0)
+                cur.execute("""
+                    UPDATE vendas_sellout_importacoes
+                    SET duplicadas_pendentes=GREATEST(duplicadas_pendentes-%s,0),
+                        duplicadas_rejeitadas=duplicadas_rejeitadas+%s,
+                        status=%s, atualizado_em=NOW()
+                    WHERE id=%s
+                """, (
+                    quantidade,
+                    quantidade,
+                    "pendente" if restantes else "concluida",
+                    importacao_id,
+                ))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+    return jsonify({"ok": True, "rejeitadas": len(pendencias)})
+
+
+@app.route("/api/vendas/diario/importacoes/pendencias/<int:pendencia_id>/decidir", methods=["POST"])
+def vendas_sellout_pendencia_decidir_api(pendencia_id):
+    payload = request.get_json(silent=True) or {}
+    acao = _as_str(payload.get("acao")).lower()
+    if acao not in {"confirmar", "rejeitar"}:
+        return jsonify({"erro": "Acao invalida; use confirmar ou rejeitar."}), 400
+    usuario = (
+        _as_str(request.headers.get("X-Usuario-Nome"))
+        or _as_str(request.headers.get("X-Usuario-Login"))
+        or _as_str(request.headers.get("X-Usuario-Id"))
+        or "usuario"
+    )[:180]
+    conn = get_conn()
+    cur = conn.cursor()
+    cache_id = "sellout-mensal-continuo"
+    try:
+        cur.execute("""
+            SELECT importacao_id, registro_fingerprint, registro_json, status, motivo
+            FROM vendas_sellout_pendencias
+            WHERE id=%s
+            FOR UPDATE
+        """, (pendencia_id,))
+        row = cur.fetchone()
+        if not row:
+            return jsonify({"erro": "Pendencia nao encontrada."}), 404
+        importacao_id, fingerprint, registro_json, status, motivo = row
+        if status != "pendente":
+            return jsonify({"ok": True, "id": pendencia_id, "status": status})
+        novo_status = "confirmada" if acao == "confirmar" else "rejeitada"
+        if acao == "confirmar":
+            try:
+                registro = json.loads(registro_json)
+                valores = _vendas_sellout_valores_do_objeto(registro)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                raise ValueError("Registro pendente invalido; a base nao foi alterada.")
+            cur.execute(
+                _VENDAS_SELLOUT_INSERT_SQL,
+                (cache_id, *valores, fingerprint, importacao_id),
+            )
+            cur.execute("""
+                UPDATE vendas_relatorios_importados
+                SET rows_importadas=rows_importadas+1, updated_at=NOW(),
+                    bonificacoes_cache_json=NULL, variacao_preco_cache_json=NULL,
+                    mix_embalagens_cache_json=NULL, dashboard_vendas_json=NULL,
+                    dashboard_vendas_painel_json=NULL
+                WHERE id=%s
+            """, (cache_id,))
+        cur.execute("""
+            UPDATE vendas_sellout_pendencias
+            SET status=%s, decidido_por=%s, decidido_em=NOW()
+            WHERE id=%s
+        """, (novo_status, usuario, pendencia_id))
+        if motivo in {"duplicada_base", "duplicada_entre_fontes"}:
+            contador = "duplicadas_confirmadas" if acao == "confirmar" else "duplicadas_rejeitadas"
+            cur.execute(f"""
+                UPDATE vendas_sellout_importacoes
+                SET duplicadas_pendentes=GREATEST(duplicadas_pendentes-1,0),
+                    {contador}={contador}+1, atualizado_em=NOW()
+                WHERE id=%s
+            """, (importacao_id,))
+        cur.execute("""
+            SELECT COUNT(*) FROM vendas_sellout_pendencias
+            WHERE importacao_id=%s AND status='pendente'
+        """, (importacao_id,))
+        restantes = _as_int(cur.fetchone()[0], 0)
+        cur.execute("""
+            UPDATE vendas_sellout_importacoes
+            SET status=%s, atualizado_em=NOW()
+            WHERE id=%s
+        """, ("pendente" if restantes else "concluida", importacao_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+    if acao == "confirmar":
+        _vendas_bonificacoes_cache_limpar(cache_id)
+        _vendas_mix_embalagens_cache_limpar(cache_id)
+        _vendas_relatorio_cache_limpar(cache_id)
+    return jsonify({"ok": True, "id": pendencia_id, "status": novo_status})
+
+
 def _vendas_sellout_mensal_importar():
     if not _carregar_vendas_config().get("habilitado"):
         return {"status": "desabilitado"}
     sources = fontes_mensais_configuradas(os.environ)
     with snapshots_estaveis(sources) as (snapshots, assinatura):
         fontes = []
-        for item in snapshots:
+        for indice, item in enumerate(snapshots):
             fieldnames, rows = _vendas_relatorio_dict_rows(item["snapshot"])
+            _chave, nome_fonte = _vendas_diario_sellout_chave(item["source"], indice)
             fontes.append({
-                "nome": os.path.basename(os.path.dirname(item["source"])) or item["source"],
+                "nome": nome_fonte.replace("SELLOUT ", ""),
                 "fieldnames": fieldnames,
                 "rows": rows,
             })

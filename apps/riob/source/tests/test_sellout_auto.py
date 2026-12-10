@@ -1,7 +1,10 @@
 import ast
 import csv
 import datetime as dt
+import hashlib
+import json
 import os
+from collections import Counter
 from pathlib import Path
 import tempfile
 import unittest
@@ -73,6 +76,16 @@ class SelloutMensalTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             preparar_mensal(['Data'], [self.row()])
 
+    def test_aceita_coluna_opcional_omitida_no_fim_da_linha(self):
+        row = {**self.row(), 'Ajudante1': '004-NOME', 'Ajudante2': None}
+        result = preparar_mensal(list(row), [row])
+        self.assertEqual('', result['rows'][0]['Ajudante2'])
+
+    def test_rejeita_coluna_opcional_omitida_no_meio_da_linha(self):
+        row = {**self.row(), 'Ajudante1': None, 'Ajudante2': '005-NOME'}
+        with self.assertRaisesRegex(ValueError, 'Linha 2 incompleta'):
+            preparar_mensal(list(row), [row])
+
     def test_snapshot_assinatura_por_conteudo_e_limpeza(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'source.csv'
@@ -134,10 +147,52 @@ class SelloutMensalTest(unittest.TestCase):
         self.assertEqual(4, len(result['rows']))
         self.assertEqual(3, sum(row['Vendedor Pedido'] == '020-ALEX SANDER' for row in result['rows']))
         self.assertEqual(1, result['duplicadas_ignoradas'])
+        self.assertEqual('INDB', result['duplicadas_rows'][0]['_fonte_nome'])
+        self.assertTrue(result['duplicadas_rows'][0]['_duplicada_entre_fontes'])
         self.assertEqual([
             {'nome': 'IND3', 'linhas': 2, 'linhas_incluidas': 2},
             {'nome': 'INDB', 'linhas': 3, 'linhas_incluidas': 2},
         ], result['fontes'])
+
+    def test_uniao_identifica_fonte_com_linha_invalida(self):
+        row = self.row()
+        with self.assertRaisesRegex(ValueError, r'Fonte INDB: Linha 2 incompleta'):
+            unificar_mensais([
+                {'nome': 'IND3', 'fieldnames': list(row), 'rows': [row]},
+                {'nome': 'INDB', 'fieldnames': list(row),
+                 'rows': [{**row, 'Quantidade': None}]},
+            ])
+
+    def test_uniao_aceita_ind3_sem_linhas_quando_indb_tem_dados(self):
+        row = self.row()
+        fields = list(row)
+        result = unificar_mensais([
+            {'nome': 'IND3', 'fieldnames': fields, 'rows': []},
+            {'nome': 'INDB', 'fieldnames': fields, 'rows': [row]},
+        ])
+        self.assertEqual(1, len(result['rows']))
+        self.assertEqual([
+            {'nome': 'IND3', 'linhas': 0, 'linhas_incluidas': 0},
+            {'nome': 'INDB', 'linhas': 1, 'linhas_incluidas': 1},
+        ], result['fontes'])
+
+    def test_uniao_aceita_indb_sem_linhas_quando_ind3_tem_dados(self):
+        row = self.row()
+        fields = list(row)
+        result = unificar_mensais([
+            {'nome': 'IND3', 'fieldnames': fields, 'rows': [row]},
+            {'nome': 'INDB', 'fieldnames': fields, 'rows': []},
+        ])
+        self.assertEqual(1, len(result['rows']))
+        self.assertEqual(0, result['fontes'][1]['linhas'])
+
+    def test_uniao_recusa_todas_as_fontes_sem_linhas(self):
+        fields = list(self.row())
+        with self.assertRaisesRegex(ValueError, 'Todas as fontes SELLOUT estao vazias'):
+            unificar_mensais([
+                {'nome': 'IND3', 'fieldnames': fields, 'rows': []},
+                {'nome': 'INDB', 'fieldnames': fields, 'rows': []},
+            ])
 
     def test_snapshot_conjunto_gera_assinatura_e_remove_todos_temporarios(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -165,6 +220,7 @@ class PersistenciaMensalTest(unittest.TestCase):
         self.conn.cursor.return_value = self.cur
         self.cur.fetchone.side_effect = [(1,), None, (2,), (1,)]
         self.env = dict(os=os, datetime=dt, get_conn=lambda: self.conn,
+            Counter=Counter, hashlib=hashlib, json=json,
             _as_str=lambda x: str(x or ''), _as_int=lambda x, default=0: int(x or default),
             _as_float=lambda x, default=0.: float(x or default),
             _vendas_importacao_meta=lambda *a: ('original', {}),
@@ -181,6 +237,11 @@ class PersistenciaMensalTest(unittest.TestCase):
             _vendas_mix_embalagens_cache_limpar=mock.Mock(),
             _vendas_relatorio_cache_limpar=mock.Mock(),
             _vendas_db_fetch_import=lambda key: {'id': key},
+            _VENDAS_SELLOUT_INSERT_SQL='INSERT INTO vendas_relatorio_itens cumulative',
+            _vendas_sellout_fingerprints_existentes=mock.Mock(return_value=Counter()),
+            _vendas_sellout_fingerprint=lambda values: str(values[26]),
+            _vendas_sellout_registro_objeto=lambda values: {'quantidade': str(values[26])},
+            _vendas_sellout_resumo_registro=lambda registro: registro,
         )
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), self.env)
         row = SelloutMensalTest().row()
@@ -248,6 +309,95 @@ class PersistenciaMensalTest(unittest.TestCase):
         self.assertIsNone(self.run_import())
         self.cur.executemany.assert_not_called()
         self.conn.commit.assert_not_called()
+
+    def test_diario_acumula_novas_linhas_e_separa_duplicadas_sem_apagar_mes(self):
+        primeira, segunda = self.mensal['rows']
+        segunda = dict(segunda)
+        segunda['Quantidade'] = '3'
+        self.mensal.update(acumular=True, rows=[primeira, segunda], duplicadas_rows=[])
+        self.env['_vendas_sellout_fingerprints_existentes'].return_value = Counter({'2.0': 1})
+        self.cur.fetchone.side_effect = [(1,), ('assinatura-anterior',), None, (11,), (1,)]
+        self.cur.lastrowid = 7
+
+        result = self.run_import()
+
+        self.assertEqual(7, result['importacao_sellout']['id'])
+        self.assertEqual(1, result['importacao_sellout']['linhas_importadas'])
+        self.assertEqual(1, result['importacao_sellout']['duplicadas_pendentes'])
+        self.assertFalse(any(c.args[0].lstrip().startswith('DELETE') for c in self.cur.execute.call_args_list))
+        cumulative = [c for c in self.cur.executemany.call_args_list
+                      if c.args[0] == 'INSERT INTO vendas_relatorio_itens cumulative']
+        self.assertEqual(1, len(cumulative))
+        self.assertEqual(1, len(cumulative[0].args[1]))
+        pendencias = [c for c in self.cur.executemany.call_args_list
+                      if 'INSERT INTO vendas_sellout_pendencias' in c.args[0]]
+        self.assertEqual(1, len(pendencias))
+        self.assertEqual(1, len(pendencias[0].args[1]))
+
+    def test_diario_grava_muitas_pendencias_em_lotes_de_cem(self):
+        repetidas = [dict(self.mensal['rows'][0]) for _ in range(205)]
+        self.mensal.update(acumular=True, rows=repetidas, duplicadas_rows=[])
+        self.env['_vendas_sellout_fingerprints_existentes'].return_value = Counter({'2.0': 205})
+        self.cur.fetchone.side_effect = [(1,), ('assinatura-anterior',), None, (11,), (1,)]
+        self.cur.lastrowid = 8
+
+        result = self.run_import()
+
+        self.assertEqual(205, result['importacao_sellout']['duplicadas_pendentes'])
+        pendencias = [c for c in self.cur.executemany.call_args_list
+                      if 'INSERT INTO vendas_sellout_pendencias' in c.args[0]]
+        self.assertEqual([100, 100, 5], [len(c.args[1]) for c in pendencias])
+
+
+class RejeicaoDuplicidadesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = Path(__file__).resolve().parents[1] / 'server.py'
+        module = ast.parse(source.read_text(encoding='utf-8'))
+        function = next(
+            node for node in module.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == 'vendas_sellout_rejeitar_duplicados_api'
+        )
+        function.decorator_list = []
+        cls.code = compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec')
+
+    def test_rejeita_em_lote_so_motivos_de_duplicidade(self):
+        conn = mock.Mock()
+        cur = mock.Mock()
+        conn.cursor.return_value = cur
+        cur.fetchall.return_value = [(1, 7), (2, 7), (3, 8)]
+        cur.fetchone.side_effect = [(1,), (0,)]
+        env = {
+            'Counter': Counter,
+            'request': SimpleNamespace(headers={'X-Usuario-Nome': 'Operador'}),
+            'jsonify': lambda payload: payload,
+            'get_conn': lambda: conn,
+            '_as_str': lambda value: str(value or ''),
+            '_as_int': lambda value, default=0: int(value or default),
+        }
+        exec(self.code, env)
+
+        result = env['vendas_sellout_rejeitar_duplicados_api']()
+
+        self.assertEqual({'ok': True, 'rejeitadas': 3}, result)
+        update_pendencias = next(
+            call for call in cur.execute.call_args_list
+            if "SET status='rejeitada'" in call.args[0]
+        )
+        self.assertEqual(
+            ('Operador', 'duplicada_base', 'duplicada_entre_fontes'),
+            update_pendencias.args[1],
+        )
+        updates_importacao = [
+            call for call in cur.execute.call_args_list
+            if 'duplicadas_rejeitadas=duplicadas_rejeitadas+' in call.args[0]
+        ]
+        self.assertEqual([(2, 2, 'pendente', 7), (1, 1, 'concluida', 8)], [
+            call.args[1] for call in updates_importacao
+        ])
+        conn.commit.assert_called_once_with()
+        conn.rollback.assert_not_called()
 
 
 class ConsultaMensalTest(unittest.TestCase):
@@ -410,6 +560,7 @@ class AgendaELeituraManualTest(unittest.TestCase):
             env = self.functions(['_vendas_sellout_mensal_importar'], dict(os=os, datetime=dt,
                 _carregar_vendas_config=lambda: {'habilitado':True, 'active_cache_id':'sellout-mensal-continuo'},
                 fontes_mensais_configuradas=lambda _: ['/imports/sellout/IND3/SELLOUT_M.CSV'],
+                _vendas_diario_sellout_chave=lambda source, indice: ('sellout_ind3', 'SELLOUT IND3'),
                 snapshots_estaveis=snapshots, _vendas_relatorio_dict_rows=lambda _: ([], []),
                 unificar_mensais=lambda _: dict(mensal), _vendas_import_regras_assinatura=lambda: 'regras',
                 _vendas_importar_csv_para_cache=mock.Mock(return_value=saved),
@@ -420,6 +571,78 @@ class AgendaELeituraManualTest(unittest.TestCase):
             self.assertEqual('IND3', result['fontes'][0]['nome'])
             if status != 'importado':
                 env['_vendas_cache_set_active'].assert_not_called()
+
+
+class SelloutImportDateRangeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = Path(__file__).resolve().parents[1] / 'server.py'
+        tree = ast.parse(source.read_text())
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == '_vendas_sellout_intervalo_datas'
+        )
+        env = {'datetime': dt}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), env)
+        cls.formatar = staticmethod(env['_vendas_sellout_intervalo_datas'])
+
+    def test_formata_intervalo_compacto_da_competencia(self):
+        self.assertEqual(
+            '1-5/12/26',
+            self.formatar(dt.date(2026, 12, 1), dt.date(2026, 12, 5)),
+        )
+
+    def test_formata_dia_unico_e_periodo_entre_meses(self):
+        self.assertEqual(
+            '5/12/26',
+            self.formatar(dt.date(2026, 12, 5), dt.date(2026, 12, 5)),
+        )
+        self.assertEqual(
+            '31/12/26 a 2/01/27',
+            self.formatar(dt.date(2026, 12, 31), dt.date(2027, 1, 2)),
+        )
+        self.assertEqual('', self.formatar(None, None))
+
+
+class SelloutImportEndpointRangeTest(unittest.TestCase):
+    def test_endpoint_retains_range_from_imported_and_pending_rows(self):
+        source = Path(__file__).resolve().parents[1] / 'server.py'
+        tree = ast.parse(source.read_text())
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == 'vendas_sellout_importacoes_api'
+        )
+        function.decorator_list = []
+        conn, cur = mock.Mock(), mock.Mock()
+        conn.cursor.return_value = cur
+        cur.fetchall.side_effect = [
+            [(7, 'SELLOUT_D', '["2026-12"]', 4, 3, 1, 0, 0, 'concluida',
+              dt.datetime(2026, 12, 5), dt.datetime(2026, 12, 5))],
+            [(7, dt.date(2026, 12, 1), dt.date(2026, 12, 5))],
+            [('duplicada_base', 1)],
+            [],
+        ]
+        env = {
+            'Counter': __import__('collections').Counter,
+            'datetime': dt,
+            'json': __import__('json'),
+            'get_conn': lambda: conn,
+            'jsonify': lambda payload: payload,
+            '_as_str': lambda value: str(value or ''),
+            '_as_int': lambda value, default=0: int(value or default),
+            '_fmt_dt': lambda value: value.isoformat() if value else '',
+            '_vendas_sellout_intervalo_datas': lambda inicio, fim: '1-5/12/26',
+        }
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), env)
+
+        payload = env['vendas_sellout_importacoes_api']()
+
+        self.assertEqual('1-5/12/26', payload['importacoes'][0]['periodo_datas'])
+        self.assertIn('MIN(data_ref)', cur.execute.call_args_list[1].args[0])
+        self.assertEqual((7, 7), cur.execute.call_args_list[1].args[1])
+        cur.close.assert_called_once_with()
 
 
 if __name__ == '__main__':

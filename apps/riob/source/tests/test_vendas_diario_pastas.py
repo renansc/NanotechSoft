@@ -199,6 +199,30 @@ class VendasDiarioPastasTest(unittest.TestCase):
             self.assertEqual(929, persisted["fontes"]["sellout_d_indb"]["linhas"])
             self.assertFalse(persisted["em_andamento"])
 
+    def test_status_marks_empty_valid_source_without_hiding_successful_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            sources = [
+                os.path.join(root, "IND3", "SELLOUT_D.CSV"),
+                os.path.join(root, "INDB", "SELLOUT_D.CSV"),
+            ]
+            for source in sources:
+                Path(source).parent.mkdir()
+                Path(source).write_text("cabecalho", encoding="utf-8")
+            resultado = {
+                "status": "importado",
+                "fontes": [
+                    {"nome": "IND3", "linhas": 0, "linhas_incluidas": 0},
+                    {"nome": "INDB", "linhas": 929, "linhas_incluidas": 929},
+                ],
+            }
+            with mock.patch.object(server, "fontes_diarias_configuradas", return_value=sources):
+                fontes = server._vendas_diario_status_sellout(
+                    resultado, "", "2026-11-30T12:00:00-03:00", diario=True
+                )
+            self.assertEqual("sem_alteracoes", fontes["sellout_d_ind3"]["status"])
+            self.assertIn("sem registros", fontes["sellout_d_ind3"]["mensagem"])
+            self.assertEqual("sucesso", fontes["sellout_d_indb"]["status"])
+
     def test_status_em_andamento_vira_interrompido_sem_lock(self):
         server._vendas_diario_status_iniciar("manual", incluir_sellout=True)
         status = server._vendas_diario_status_publico()

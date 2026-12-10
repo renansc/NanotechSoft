@@ -3503,6 +3503,7 @@ async function carregarVendasDiario(){
     <td><strong>${_escHtml(_fmtMoneyVendas(item.valor_liquido))}</strong></td><td>${_escHtml(`${_fmtNumVendas(item.peso_bruto, 3)} kg`)}</td>
   </tr>`).join("") : '<tr><td colspan="11">Nenhum pedido importado para a data.</td></tr>';
   carregarReferenciasVendasDiario().catch(() => {});
+  carregarConferenciaSellout().catch(() => {});
 }
 
 let vendasDiarioStatusLeituraTimer = null;
@@ -3548,6 +3549,117 @@ function _renderStatusLeituraVendasDiario(payload){
     const andamento = payload?.manual_pendente ? "Leitura completa aguardando na fila · " : (payload?.em_andamento ? "Leitura em andamento · " : "");
     resumo.textContent = `${andamento}${formatarData(payload?.atualizado_em)} · ${origem}`;
   }
+}
+
+async function carregarConferenciaSellout(){
+  const resumo = document.getElementById("vendasSelloutConferenciaResumo");
+  const importacoesBody = document.getElementById("vendasSelloutImportacoesBody");
+  const pendenciasBody = document.getElementById("vendasSelloutPendenciasBody");
+  const rejeitarDuplicadosBtn = document.getElementById("vendasSelloutRejeitarDuplicadosBtn");
+  if (!importacoesBody || !pendenciasBody) return;
+  const resp = await apiFetch("/api/vendas/diario/importacoes");
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const mensagem = data?.erro || "Falha ao consultar as importações.";
+    if (resumo) resumo.textContent = mensagem;
+    if (rejeitarDuplicadosBtn) {
+      rejeitarDuplicadosBtn.disabled = true;
+      rejeitarDuplicadosBtn.dataset.quantidade = "0";
+      rejeitarDuplicadosBtn.textContent = "Rejeitar duplicados (0)";
+    }
+    importacoesBody.innerHTML = `<tr><td colspan="8">${_escHtml(mensagem)}</td></tr>`;
+    pendenciasBody.innerHTML = `<tr><td colspan="6">${_escHtml(mensagem)}</td></tr>`;
+    return;
+  }
+  const importacoes = Array.isArray(data?.importacoes) ? data.importacoes : [];
+  const pendencias = Array.isArray(data?.pendencias) ? data.pendencias : [];
+  const totalPendentes = Number(data?.total_pendentes || 0);
+  const duplicadasPendentes = Number(data?.duplicadas_pendentes || 0);
+  const outrasPendentes = Math.max(0, totalPendentes - duplicadasPendentes);
+  if (rejeitarDuplicadosBtn) {
+    rejeitarDuplicadosBtn.disabled = duplicadasPendentes <= 0;
+    rejeitarDuplicadosBtn.dataset.quantidade = String(duplicadasPendentes);
+    rejeitarDuplicadosBtn.textContent = `Rejeitar duplicados (${_fmtNumVendas(duplicadasPendentes)})`;
+  }
+  if (resumo) {
+    const partes = [];
+    if (duplicadasPendentes) partes.push(`${_fmtNumVendas(duplicadasPendentes)} duplicidade(s)`);
+    if (outrasPendentes) partes.push(`${_fmtNumVendas(outrasPendentes)} de outro(s) tipo(s)`);
+    resumo.textContent = partes.length
+      ? `${partes.join(" e ")} aguardando decisão.`
+      : "Nenhuma pendência. As novas linhas já estão acumuladas na base.";
+  }
+  const formatarDataHora = (valor) => {
+    const parsed = new Date(valor || "");
+    return valor && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString("pt-BR") : (valor || "-");
+  };
+  const statusLabel = {concluida:"Concluída", pendente:"Pendente", processando:"Processando"};
+  importacoesBody.innerHTML = importacoes.length ? importacoes.map((item) => `<tr>
+    <td>${_escHtml(formatarDataHora(item.importado_em))}</td>
+    <td>${_escHtml(item.periodo_datas || (item.competencias || []).join(", ") || "-")}</td>
+    <td>${_escHtml(_fmtNumVendas(item.linhas_lidas))}</td>
+    <td><strong>${_escHtml(_fmtNumVendas(item.linhas_importadas))}</strong></td>
+    <td>${_escHtml(_fmtNumVendas(item.duplicadas_pendentes))}</td>
+    <td>${_escHtml(_fmtNumVendas(item.duplicadas_confirmadas))}</td>
+    <td>${_escHtml(_fmtNumVendas(item.duplicadas_rejeitadas))}</td>
+    <td>${_escHtml(statusLabel[item.status] || item.status || "-")}</td>
+  </tr>`).join("") : '<tr><td colspan="8">Nenhuma importação registrada após a atualização cumulativa.</td></tr>';
+  pendenciasBody.innerHTML = pendencias.length ? pendencias.map((item) => {
+    const registro = item.registro || {};
+    const motivos = {
+      duplicada_entre_fontes: "Também veio na outra base",
+      duplicada_base: "Já existe na base",
+    };
+    const motivo = motivos[item.motivo] || String(item.motivo || "Conferência necessária").replaceAll("_", " ");
+    return `<tr>
+      <td><strong>${_escHtml(item.fonte || "-")}</strong><br><small>${_escHtml(motivo)}${item.linha ? ` · linha ${Number(item.linha)}` : ""}</small></td>
+      <td>${_escHtml(_fmtDataCurtaBr(registro.data) || registro.data || "-")}<br><small>NF ${_escHtml(registro.numero_nf || "-")} · mapa ${_escHtml(registro.mapa || "-")}</small></td>
+      <td>${_escHtml(registro.vendedor || "-")}<br><small>${_escHtml(registro.cliente || "-")}</small></td>
+      <td>${_escHtml(registro.produto || "-")}</td>
+      <td>${_escHtml(_fmtNumVendas(registro.quantidade, 3))}<br><small>${_escHtml(_fmtMoneyVendas(registro.valor))}</small></td>
+      <td><div class="vendas-sellout-acoes">
+        <button type="button" onclick="decidirPendenciaSellout(${Number(item.id)},'confirmar')">Confirmar</button>
+        <button type="button" class="btn-secondary" onclick="decidirPendenciaSellout(${Number(item.id)},'rejeitar')">Rejeitar</button>
+      </div></td>
+    </tr>`;
+  }).join("") : '<tr><td colspan="6">Nenhuma pendência para conferência.</td></tr>';
+  if (totalPendentes > pendencias.length) {
+    pendenciasBody.insertAdjacentHTML("beforeend", `<tr><td colspan="6">Exibindo as primeiras ${_fmtNumVendas(pendencias.length)} de ${_fmtNumVendas(totalPendentes)} pendências. Decida estas para carregar as próximas.</td></tr>`);
+  }
+}
+
+async function rejeitarDuplicadosSellout(){
+  const botao = document.getElementById("vendasSelloutRejeitarDuplicadosBtn");
+  const quantidade = Number(botao?.dataset?.quantidade || 0);
+  if (!(quantidade > 0)) return;
+  if (!confirm(`Deseja rejeitar ${_fmtNumVendas(quantidade)} registro(s) identificados como duplicados?\nPendências de outros tipos continuarão aguardando sua conferência.`)) return;
+  if (botao) botao.disabled = true;
+  try {
+    const resp = await apiFetch("/api/vendas/diario/importacoes/pendencias/rejeitar-duplicados", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({}),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) return alert(data?.erro || "Falha ao rejeitar os registros duplicados.");
+    await carregarConferenciaSellout();
+  } finally {
+    if (botao && Number(botao.dataset.quantidade || 0) > 0) botao.disabled = false;
+  }
+}
+
+async function decidirPendenciaSellout(id, acao){
+  const verbo = acao === "confirmar" ? "aceitar e incluir este registro" : "rejeitar esta pendência";
+  if (!confirm(`Deseja ${verbo}?`)) return;
+  const resp = await apiFetch(`/api/vendas/diario/importacoes/pendencias/${Number(id)}/decidir`, {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({acao}),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) return alert(data?.erro || "Falha ao registrar a decisão.");
+  await carregarConferenciaSellout();
+  if (acao === "confirmar") await carregarVendasDiario();
 }
 
 /* Fluxos TXT/PDF foram desativados em 20/10/2026. Vendas Diario usa somente
@@ -4044,8 +4156,10 @@ async function importarVendasDiario(){
     return;
   }
   const sellout = data?.sellout_diario || {};
+  const importadosAgora = Number(sellout?.linhas_importadas || 0);
+  const pendentesAgora = Number(sellout?.duplicadas_pendentes || 0);
   const selloutStatus = {
-    importado: "SELLOUT_D atualizado com datas reais.",
+    importado: `SELLOUT_D acumulado: ${_fmtNumVendas(importadosAgora)} linha(s) nova(s)${pendentesAgora ? ` e ${_fmtNumVendas(pendentesAgora)} duplicidade(s) para conferir` : ""}.`,
     ja_importado: "SELLOUT_D sem alterações.",
     processando: "SELLOUT_D em processamento por outra leitura.",
     desabilitado: "Integração de vendas desabilitada em Configurar > Vendas.",
@@ -4055,6 +4169,7 @@ async function importarVendasDiario(){
   if (info) info.textContent = importMessage;
   _renderStatusLeituraVendasDiario(data?.ultima_leitura);
   await carregarVendasDiario();
+  await carregarConferenciaSellout();
   if (info) info.textContent = importMessage;
 }
 

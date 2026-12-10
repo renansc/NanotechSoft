@@ -332,7 +332,7 @@
         "nome": "Importar Vendas Diario",
         "url": "/apps/riob#workflow:vendas_diario_importar",
         "recurso": "vendas",
-        "recurso_nome": "Atualizar vendas pelo SELLOUT_D unificado de IND3 e INDB; importacoes TXT, PDF e SELLOUT_M desativadas"
+        "recurso_nome": "Importar vendas cumulativamente pelo SELLOUT_D de IND3 e INDB, aceitando uma origem sem registros quando a outra possui dados, rejeitar duplicidades em lote ou conferir pendencias individualmente e aceitar colunas opcionais vazias omitidas no fim da linha; importacoes TXT, PDF e SELLOUT_M desativadas"
       },
       {
         "nome": "Comissões",
@@ -713,7 +713,7 @@
             "nome": "Importar Vendas Diario",
             "url": "/apps/riob#workflow:vendas_diario_importar",
             "recurso": "vendas",
-            "recurso_nome": "Atualizar vendas pelo SELLOUT_D unificado de IND3 e INDB; importacoes TXT, PDF e SELLOUT_M desativadas"
+            "recurso_nome": "Importar vendas cumulativamente pelo SELLOUT_D de IND3 e INDB, aceitando uma origem sem registros quando a outra possui dados, rejeitar duplicidades em lote ou conferir pendencias individualmente e aceitar colunas opcionais vazias omitidas no fim da linha; importacoes TXT, PDF e SELLOUT_M desativadas"
           },
           {
             "nome": "Comissoes",

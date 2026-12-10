@@ -145,6 +145,7 @@ def api_destinations(app, path, method, query=None):
             'vendas/pdvs-totais': ['vendas:pdvs_totais'],
             'vendas/config': ['config:vendas'], 'vendas/cache': ['config:base_vendas'],
             'vendas/sellout': ['workflow:vendas_diario_importar'],
+            'vendas/diario/importacoes': ['workflow:vendas_diario_importar'],
             'vendas/diario/status-leitura': ['workflow:vendas_diario_importar'],
             'vendas/diario/importar-erros': ['workflow:vendas_diario_importar'],
             'vendas/diario/importar': ['workflow:vendas_diario_importar'],

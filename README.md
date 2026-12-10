@@ -102,8 +102,14 @@ diario fica restrito ao mes corrente (America/Sao_Paulo).
 O recurso continua `riob:vendas`, com bloqueios individuais para cada atalho.
 Detalhes em [API de vendas](apps/riob/source/docs/API_E_DADOS.md#51-vendas-e-cache-de-importacao).
 Desde 20/10/2026, vendas e relatorios usam exclusivamente `SELLOUT_D.CSV`,
-unificando IND3 e INDB em uma carga atomica com datas reais. O mesmo conjunto
-alimenta consultas diarias, mensais e anuais. `SELLOUT_M`, TXT e PDF nao fazem
+unificando IND3 e INDB em uma carga atomica com datas reais. As leituras sao
+cumulativas dentro do mes: recortes quinzenais nao apagam dados anteriores, e
+uma origem sem registros nao bloqueia a outra quando seu cabecalho e valido;
+as duas origens vazias continuam bloqueadas. As
+duplicidades ficam em Import / Importar SELLOUT para confirmar ou rejeitar com
+auditoria por carga; o operador pode rejeitar todas as duplicidades em lote,
+enquanto outros tipos de pendencia continuam com decisao individual. O mesmo
+conjunto alimenta consultas diarias, mensais e anuais. `SELLOUT_M`, TXT e PDF nao fazem
 mais parte da importacao de Vendas Diario; dados historicos ja gravados sao
 preservados, mas nao recebem novas cargas por esses formatos.
 Veja [SELLOUT automatico](apps/riob/source/docs/SELLOUT_AUTOMATICO.md).

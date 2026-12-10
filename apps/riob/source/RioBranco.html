@@ -3237,6 +3237,39 @@
           </div>
           <div id="vendasDiarioLeituraStatus" class="vendas-diario-leitura-grid"></div>
         </div>
+        <div class="vendas-sellout-conferencia" aria-live="polite">
+          <div class="vendas-diario-leitura-head">
+            <div>
+              <strong>Importações e conferência</strong>
+              <div id="vendasSelloutConferenciaResumo" class="hint">Carregando histórico e pendências...</div>
+            </div>
+            <div class="vendas-toolbar">
+              <button type="button" id="vendasSelloutRejeitarDuplicadosBtn" class="btn-danger" onclick="rejeitarDuplicadosSellout()" disabled>Rejeitar duplicados (0)</button>
+              <button type="button" class="btn-secondary" onclick="carregarConferenciaSellout()">Atualizar conferência</button>
+            </div>
+          </div>
+          <div class="vendas-sellout-conferencia-grid">
+            <section>
+              <h4>Últimas importações</h4>
+              <div class="vendas-sellout-table-wrap">
+                <table>
+                  <thead><tr><th>Data</th><th>Competência</th><th>Lidas</th><th>Importadas</th><th>Pendentes</th><th>Confirmadas</th><th>Rejeitadas</th><th>Situação</th></tr></thead>
+                  <tbody id="vendasSelloutImportacoesBody"><tr><td colspan="8">Carregando...</td></tr></tbody>
+                </table>
+              </div>
+            </section>
+            <section>
+              <h4>Pendências para conferência</h4>
+              <div class="vendas-sellout-table-wrap">
+                <table>
+                  <thead><tr><th>Origem</th><th>Data / NF</th><th>Vendedor / cliente</th><th>Produto</th><th>Qtd. / valor</th><th>Ação</th></tr></thead>
+                  <tbody id="vendasSelloutPendenciasBody"><tr><td colspan="6">Carregando...</td></tr></tbody>
+                </table>
+              </div>
+              <small class="hint">Duplicidades podem ser rejeitadas em conjunto. Para qualquer outro motivo, confira o registro e decida individualmente se deve confirmar ou rejeitar.</small>
+            </section>
+          </div>
+        </div>
         <div id="vendasDiarioResumo" class="vendas-resumo-cards vendas-resumo-cards--wide"></div>
       </div>
       <div class="boxFrota">

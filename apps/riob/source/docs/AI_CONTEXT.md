@@ -498,9 +498,15 @@ Regra vigente desde 20/10/2026: Vendas Diario e todos os relatorios de vendas
 usam exclusivamente `SELLOUT_D.CSV` unificado de IND3 e INDB. Ele contem a data
 real e substitui tambem o `SELLOUT_M`; nao ler, importar, conciliar nem exibir
 novos TXT ou PDF. Preservar tabelas e cards historicos, sem usa-los nos novos
-calculos. A atualizacao manual e automatica valida as duas fontes `_D`, substitui
-atomicamente as competencias presentes e conserva competencias historicas nao
-presentes. `SELLOUT_M`, upload TXT e carga/correcao PDF estao desativados.
+calculos. A atualizacao manual e automatica valida as duas fontes `_D`. Uma
+origem somente com cabecalho e valida quando a outra possui registros; bloquear
+somente quando ambas estiverem sem registros ou alguma fonte/linha for invalida.
+A carga acumula linhas novas nas competencias presentes, inclusive quando uma fonte entrega o
+mes em recortes quinzenais. Nunca apagar a primeira carga ao ler outra do mesmo
+mes. Coincidencias exatas com a base ou entre origens ficam pendentes na tela de
+importacao: confirmar inclui a segunda ocorrencia e rejeitar preserva somente a
+anterior, sempre com lote, usuario e horario auditaveis. `SELLOUT_M`, upload TXT
+e carga/correcao PDF estao desativados.
 
 
 ## Auditoria de navegacao e tarefas (14/09/2026)

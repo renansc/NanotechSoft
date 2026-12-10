@@ -1845,8 +1845,13 @@ Do ponto de vista de API e dados, o sistema e um monolito com:
 `POST /api/vendas/diario/importar` sem upload le exclusivamente
 `SELLOUT_D.CSV` de `IND3/AnalyticsCTA/Dados` e `INDB/AnalyticsCTA/Dados`, sem
 restricao de horario e com recurso `vendas` no proxy. As fontes sao validadas e
-unificadas antes da transacao; duplicatas identicas entre origens sao ignoradas.
-O bloco `sellout_diario` retorna `status`, fontes, linhas e duplicatas. Upload
+unificadas antes da transacao. Uma fonte com cabecalho valido e zero registros
+nao bloqueia a outra; somente as duas fontes sem registros, um cabecalho
+invalido ou uma linha invalida impedem a carga. Linhas novas sao acumuladas sem apagar outras
+linhas da mesma competencia; duplicatas identicas ja existentes ou repetidas
+entre origens ficam pendentes para decisao do operador. O bloco
+`sellout_diario` retorna `status`, fontes, linhas, `linhas_importadas` e
+`duplicadas_pendentes`. Upload
 TXT retorna `400`; carga PDF e correcao TXT/PDF retornam `410`.
 A leitura automatica ocorre as 08:00, no fuso America/Sao_Paulo; detalhes em
 [SELLOUT_AUTOMATICO.md](SELLOUT_AUTOMATICO.md).
@@ -1866,7 +1871,21 @@ reiniciar o container. A rota e o quadro mantem o recurso existente `vendas`.
 as linhas dessa base unificada. O identificador continuo existente e mantido
 para preservar as competencias historicas, mas sua origem ativa passa a ser
 `source_type=sellout_diario_auto`. Periodos presentes no arquivo diario sao
-substituidos atomicamente; periodos historicos ausentes permanecem intactos.
+acumulados atomicamente; periodos historicos ausentes permanecem intactos.
+
+`GET /api/vendas/diario/importacoes` lista o historico recente, ate 100
+pendencias, o total por tipo e a quantidade classificada como duplicidade. Cada
+carga inclui `periodo_datas`, o intervalo real das linhas importadas ou pendentes
+(por exemplo, `1-5/12/26`); sem datas reais, a interface usa `competencias`.
+`POST /api/vendas/diario/importacoes/pendencias/<id>/decidir` aceita `confirmar`
+para incluir o registro ou `rejeitar` para descarta-lo. A rota
+`POST /api/vendas/diario/importacoes/pendencias/rejeitar-duplicados` rejeita em
+uma transacao somente as pendencias `duplicada_base` e
+`duplicada_entre_fontes`; outros motivos continuam exigindo decisao individual.
+As decisoes, usuario e horario permanecem auditaveis nas tabelas
+`vendas_sellout_importacoes` e `vendas_sellout_pendencias`. As rotas reutilizam
+o recurso `vendas` e o bloqueio individual de
+`workflow:vendas_diario_importar`, sem novas concessoes.
 
 ## Custo do produto
 

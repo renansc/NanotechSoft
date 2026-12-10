@@ -12,12 +12,42 @@ As fontes atuais sao:
 - `/imports/sellout/IND3/SELLOUT_D.CSV`;
 - `/imports/sellout/INDB/SELLOUT_D.CSV`.
 
-A leitura conjunta valida cabecalho, competencia e data de cada linha, elimina
-somente duplicatas integrais entre origens e grava tudo em uma transacao. Os
-periodos presentes no `_D` substituem a competencia correspondente; meses
-historicos ausentes no arquivo permanecem preservados. A base continua usa o
-identificador historico `sellout-mensal-continuo` apenas por compatibilidade,
-com `source_type=sellout_diario_auto`.
+A leitura conjunta valida cabecalho, competencia e data de cada linha e grava
+tudo em uma transacao. As linhas novas sao acumuladas na competencia, portanto
+uma carga da segunda quinzena nao apaga a primeira e duas bases podem entregar
+recortes diferentes do mesmo mes. Uma origem pode conter somente o cabecalho
+quando legitimamente nao houver vendas nela; nesse caso, a outra origem valida
+e processada normalmente. A carga e bloqueada se as duas origens estiverem sem
+registros, se faltar o cabecalho ou se uma linha existente for invalida.
+Coincidencias exatas com a base existente ou
+entre IND3 e INDB nao sao descartadas nem somadas silenciosamente: ficam em
+**Importacoes e conferencia** para o operador confirmar a segunda ocorrencia ou
+rejeita-la. A base continua usa o identificador historico
+`sellout-mensal-continuo` apenas por compatibilidade, com
+`source_type=sellout_diario_auto`.
+
+Cada leitura fica registrada em `vendas_sellout_importacoes`. As duplicidades
+ficam em `vendas_sellout_pendencias`, com origem, linha, resumo e decisao; as
+linhas efetivamente aceitas mantem o lote e uma assinatura exata em
+`vendas_relatorio_itens`. Na primeira leitura apos a atualizacao, assinaturas de
+linhas historicas da competencia sao preenchidas dentro da mesma transacao para
+que o conteudo ja existente tambem participe da conferencia. Confirmar inclui
+uma segunda ocorrencia; rejeitar preserva somente a ocorrencia anterior. A
+repeticao do mesmo conjunto de arquivos continua idempotente pela assinatura da
+carga.
+
+O botao **Rejeitar duplicados** decide em uma unica transacao somente as
+pendencias classificadas como `duplicada_base` ou `duplicada_entre_fontes`. Ele
+mostra a quantidade e permanece desabilitado quando nao ha duplicidades. Uma
+pendencia de qualquer outro tipo nunca entra nessa acao coletiva: continua na
+lista para o operador conferir e escolher **Confirmar** ou **Rejeitar**
+individualmente.
+
+O exportador pode omitir colunas opcionais vazias no final de uma linha, como
+`Ajudante2`. O leitor completa esse sufixo com valores vazios. Campos
+obrigatorios ausentes, lacunas no meio da linha e colunas extras continuam
+invalidando a fonte inteira; a mensagem identifica IND3 ou INDB e a base
+anterior permanece ativa.
 
 O botao **Atualizar pelo SELLOUT diario** executa a leitura imediatamente. O
 agendador das 08:00 e o monitor da janela operacional observam somente os dois
@@ -98,8 +128,8 @@ duplicatas cruzadas: a uniao validada tinha 1.130 linhas. O vendedor
 Quando qualquer arquivo muda, os meses presentes na uniao sao substituidos integralmente em
 uma transacao junto com seus metadados. Isso atualiza valores consolidados,
 novos clientes/produtos e correcoes sem somar duas vezes o acumulado mensal.
-Meses ausentes sao preservados. Falha de leitura, competencia invalida, arquivo
-vazio ou falha SQL mantem a base anterior, geram log e permitem nova tentativa manual ou no proximo dia.
+Meses ausentes sao preservados. Falha de leitura, competencia invalida, ambas
+as fontes vazias ou falha SQL mantem a base anterior, geram log e permitem nova tentativa manual ou no proximo dia.
 Pressuposto: as duas fontes juntas formam o consolidado completo de cada mes presente.
 O produtor deve preferir publicar o CSV por troca atomica, pois nenhuma checagem
 de mtime pode provar a completude de um exportador pausado por longo periodo.
@@ -148,8 +178,10 @@ competencias presentes no SELLOUT_M, preservando os demais meses do historico.
 
 `PYTHONPATH=apps/riob/source python3 -m unittest discover -s apps/riob/source/tests -p test_sellout_auto.py -v`
 
-Na aplicacao, `Config > Vendas` lista a base continua, quantidade acumulada e
-ultima atualizacao. Os logs de `riob-app` registram falhas de leitura/importacao. Subir o
+Na aplicacao, `Import / Importar SELLOUT` lista as cargas, quantidades importadas
+e duplicidades pendentes/confirmadas/rejeitadas. `Config > Vendas` continua
+listando a base continua, quantidade acumulada e ultima atualizacao. Os logs de
+`riob-app` registram falhas de leitura/importacao. Subir o
 codigo usa exclusivamente `./up.sh`; publicar codigo usa os comandos da raiz.
 
 ## Consulta e interface
@@ -211,3 +243,17 @@ diarios ou importar o historico por efeito colateral.
 os dados do relatorio. Ele usa o mesmo item individual
 `workflow:vendas_diario_importar`; `manual_pendente=true` indica que a leitura
 completa pedida pelo botao ainda aguarda o termino da varredura atual.
+
+`GET /api/vendas/diario/importacoes` retorna as 30 cargas recentes e ate 100
+pendencias, alem do total por tipo e da quantidade de duplicidades. A tabela
+**Ultimas importacoes** mostra na coluna Competencia o intervalo real de cada
+carga, calculado pelas linhas importadas e pendentes. Por exemplo, de 01/12/2026
+a 05/12/2026 aparece `1-5/12/26`; sem datas reais, preserva as competencias
+mensais existentes. A rota
+`POST /api/vendas/diario/importacoes/pendencias/<id>/decidir` recebe
+`{"acao":"confirmar"}` ou `{"acao":"rejeitar"}`. A rota
+`POST /api/vendas/diario/importacoes/pendencias/rejeitar-duplicados` rejeita de
+uma vez apenas `duplicada_base` e `duplicada_entre_fontes`. As rotas usam o mesmo
+recurso e o mesmo bloqueio individual de `workflow:vendas_diario_importar`; a
+decisao registra usuario e horario e invalida os caches quando acrescenta a
+segunda ocorrencia.

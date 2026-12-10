@@ -18,14 +18,26 @@ def proxima_leitura_diaria(now):
     return target
 
 
-def preparar_mensal(fieldnames, rows, preservar_datas=False):
+def preparar_mensal(fieldnames, rows, preservar_datas=False, permitir_vazio=False):
     if not {'Mes&Ano', 'Cliente', 'Produto', 'Quantidade', 'Valor Venda'}.issubset(fieldnames or []):
         raise ValueError('Cabecalho SELLOUT mensal incompleto.')
     preparadas, competencias = [], set()
     for numero, original in enumerate(rows, 2):
-        if None in original or any(value is None for value in original.values()):
+        if None in original:
             raise ValueError(f'Linha {numero} incompleta ou com colunas extras.')
         row = dict(original)
+        campos_omitidos = [campo for campo in fieldnames if row.get(campo) is None]
+        obrigatorios_omitidos = {
+            'Mes&Ano', 'Cliente', 'Produto', 'Quantidade', 'Valor Venda'
+        }.intersection(campos_omitidos)
+        sufixo_opcional = (
+            not campos_omitidos
+            or list(fieldnames[-len(campos_omitidos):]) == campos_omitidos
+        )
+        if obrigatorios_omitidos or not sufixo_opcional:
+            raise ValueError(f'Linha {numero} incompleta ou com colunas extras.')
+        for campo in campos_omitidos:
+            row[campo] = ''
         match = re.fullmatch(r'\s*(\d{1,2})/\s*(\d{4})\s*', row['Mes&Ano'])
         if not match:
             raise ValueError(f'Competencia mensal invalida na linha {numero}.')
@@ -45,7 +57,7 @@ def preparar_mensal(fieldnames, rows, preservar_datas=False):
         row['_competencia'] = inicio
         preparadas.append(row)
         competencias.add(inicio)
-    if not preparadas:
+    if not preparadas and not permitir_vazio:
         raise ValueError('SELLOUT vazio; base anterior preservada.')
     return {
         'fieldnames': fieldnames,
@@ -101,7 +113,7 @@ def fontes_diarias_configuradas(environ):
 
 
 def unificar_mensais(fontes, preservar_datas=False):
-    """Valida e une bases completas, removendo duplicatas somente entre origens."""
+    """Valida e une bases, separando duplicatas encontradas entre origens."""
     if not fontes:
         raise ValueError('Nenhuma fonte SELLOUT mensal informada.')
     fieldnames_referencia = None
@@ -109,6 +121,7 @@ def unificar_mensais(fontes, preservar_datas=False):
     fingerprints_anteriores = set()
     fontes_meta = []
     duplicadas_ignoradas = 0
+    duplicadas_rows = []
     for indice, fonte in enumerate(fontes, 1):
         nome = str(fonte.get('nome') or f'fonte-{indice}')
         fieldnames = list(fonte.get('fieldnames') or [])
@@ -116,18 +129,28 @@ def unificar_mensais(fontes, preservar_datas=False):
             fieldnames_referencia = fieldnames
         elif fieldnames != fieldnames_referencia:
             raise ValueError(f'Cabecalho SELLOUT divergente na fonte {nome}.')
-        mensal = preparar_mensal(
-            fieldnames, fonte.get('rows') or [], preservar_datas=preservar_datas
-        )
+        try:
+            mensal = preparar_mensal(
+                fieldnames,
+                fonte.get('rows') or [],
+                preservar_datas=preservar_datas,
+                permitir_vazio=True,
+            )
+        except ValueError as exc:
+            raise ValueError(f'Fonte {nome}: {exc}') from exc
         fingerprints_fonte = set()
         linhas_fonte = 0
         linhas_incluidas = 0
-        for row in mensal['rows']:
+        for linha_fonte, row in enumerate(mensal['rows'], 2):
             linhas_fonte += 1
+            row['_fonte_nome'] = nome
+            row['_fonte_linha'] = linha_fonte
             fingerprint = tuple(str(row.get(campo) or '').strip() for campo in fieldnames_referencia)
             fingerprints_fonte.add(fingerprint)
             if fingerprint in fingerprints_anteriores:
                 duplicadas_ignoradas += 1
+                row['_duplicada_entre_fontes'] = True
+                duplicadas_rows.append(row)
                 continue
             linhas_unificadas.append(row)
             linhas_incluidas += 1
@@ -140,13 +163,14 @@ def unificar_mensais(fontes, preservar_datas=False):
             'linhas_incluidas': linhas_incluidas,
         })
     if not linhas_unificadas:
-        raise ValueError('SELLOUT unificado vazio; base anterior preservada.')
+        raise ValueError('Todas as fontes SELLOUT estao vazias; base anterior preservada.')
     return {
         'fieldnames': fieldnames_referencia,
         'rows': linhas_unificadas,
         'periodos': sorted(periodos),
         'fontes': fontes_meta,
         'duplicadas_ignoradas': duplicadas_ignoradas,
+        'duplicadas_rows': duplicadas_rows,
     }
 
 
